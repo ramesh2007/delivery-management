@@ -11,6 +11,7 @@ use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
@@ -209,6 +210,66 @@ class InstagramWebhookController extends Controller
                             'last_message_preview' => Str::limit($messageText, 250),
                         ]);
 
+                        // 5. Automatically reply to customer (identical to WhatsApp)
+                        if (
+                            $messageType === 'text' &&
+                            !empty($senderId) &&
+                            !empty($messageText) &&
+                            !empty($messageId)
+                        ) {
+                            $reply = "Hello! Welcome to HalaMama Customer Care.\n\n"
+                                . "Thank you for contacting us.\n"
+                                . "Please share your order number so we can assist you.";
+
+                            $autoReplyResult = $this->sendAutomaticReply(
+                                $instagramService,
+                                (string) $senderId,
+                                $reply,
+                                (string) $messageId
+                            );
+
+                            if (!empty($autoReplyResult['success']) && empty($autoReplyResult['duplicate']) && $conversation && $customer) {
+                                try {
+                                    $outboundId = $autoReplyResult['message_id'] ?? null;
+                                    if ($outboundId) {
+                                        CcMessage::firstOrCreate(
+                                            ['external_message_id' => $outboundId],
+                                            [
+                                                'conversation_id' => $conversation->id,
+                                                'customer_id' => $customer->id,
+                                                'direction' => 'outbound',
+                                                'message_type' => 'text',
+                                                'sender_type' => 'system',
+                                                'sender_id' => null,
+                                                'message_body' => $reply,
+                                                'delivery_status' => 'sent',
+                                                'sent_at' => now(),
+                                            ]
+                                        );
+                                    } else {
+                                        CcMessage::create([
+                                            'conversation_id' => $conversation->id,
+                                            'customer_id' => $customer->id,
+                                            'direction' => 'outbound',
+                                            'message_type' => 'text',
+                                            'sender_type' => 'system',
+                                            'sender_id' => null,
+                                            'message_body' => $reply,
+                                            'delivery_status' => 'sent',
+                                            'sent_at' => now(),
+                                        ]);
+                                    }
+
+                                    $conversation->update([
+                                        'last_message_at' => now(),
+                                        'last_message_preview' => Str::limit($reply, 250),
+                                    ]);
+                                } catch (\Throwable $e) {
+                                    Log::error('Failed to persist Instagram automatic reply message', ['error' => $e->getMessage()]);
+                                }
+                            }
+                        }
+
                     } catch (\Throwable $e) {
                         Log::error('Failed to persist Instagram message: ' . $e->getMessage(), [
                             'message_id' => $messageId,
@@ -280,6 +341,45 @@ class InstagramWebhookController extends Controller
             'count' => count($recent),
             'logs' => $recent,
         ]);
+    }
+
+    /**
+     * Send an automatic text reply to a customer via Instagram Direct.
+     */
+    private function sendAutomaticReply(
+        InstagramService $instagramService,
+        string $recipientIgsid,
+        string $replyText,
+        string $incomingMessageId
+    ): array {
+        $cacheKey = 'instagram_auto_reply_' . hash('sha256', $incomingMessageId);
+
+        if (!Cache::add($cacheKey, 'processing', now()->addHours(24))) {
+            Log::info('Instagram duplicate incoming message ignored for auto-reply', [
+                'message_id' => $incomingMessageId,
+                'recipient' => $recipientIgsid,
+            ]);
+
+            return ['success' => true, 'duplicate' => true];
+        }
+
+        try {
+            $apiResponse = $instagramService->sendText($recipientIgsid, $replyText);
+
+            return [
+                'success' => true,
+                'response' => $apiResponse,
+                'message_id' => $apiResponse['message_id'] ?? null,
+            ];
+        } catch (\Throwable $e) {
+            Cache::forget($cacheKey);
+            Log::error('Failed to send Instagram automatic reply: ' . $e->getMessage(), [
+                'recipient' => $recipientIgsid,
+                'incoming_message_id' => $incomingMessageId,
+            ]);
+
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
     }
 }
 

@@ -19,6 +19,7 @@ class ConversationController extends Controller
 {
     /**
      * List all customer care conversations (for React sidebar).
+     * Supports ?channel=messenger, ?channel=instagram, or ?channel=messenger,instagram
      */
     public function index(Request $request): JsonResponse
     {
@@ -26,7 +27,15 @@ class ConversationController extends Controller
             ->orderByDesc('last_message_at');
 
         if ($request->filled('channel')) {
-            $query->where('channel', $request->input('channel'));
+            $channelInput = $request->input('channel');
+            if (is_array($channelInput)) {
+                $query->whereIn('channel', $channelInput);
+            } elseif (str_contains((string) $channelInput, ',')) {
+                $channels = array_filter(array_map('trim', explode(',', (string) $channelInput)));
+                $query->whereIn('channel', $channels);
+            } else {
+                $query->where('channel', trim((string) $channelInput));
+            }
         }
 
         if ($request->filled('status')) {
@@ -35,10 +44,16 @@ class ConversationController extends Controller
 
         if ($request->filled('search')) {
             $search = trim($request->input('search'));
-            $query->whereHas('customer', function ($q) use ($search) {
-                $q->where('name', 'like', "%{$search}%")
-                    ->orWhere('phone', 'like', "%{$search}%")
-                    ->orWhere('whatsapp_id', 'like', "%{$search}%");
+            $query->where(function ($sub) use ($search) {
+                $sub->whereHas('customer', function ($q) use ($search) {
+                    $q->where('name', 'like', "%{$search}%")
+                        ->orWhere('phone', 'like', "%{$search}%")
+                        ->orWhere('whatsapp_id', 'like', "%{$search}%")
+                        ->orWhere('facebook_id', 'like', "%{$search}%")
+                        ->orWhere('instagram_id', 'like', "%{$search}%");
+                })
+                ->orWhere('external_conversation_id', 'like', "%{$search}%")
+                ->orWhere('last_message_preview', 'like', "%{$search}%");
             });
         }
 
@@ -55,6 +70,24 @@ class ConversationController extends Controller
                 'total' => $conversations->total(),
             ],
         ]);
+    }
+
+    /**
+     * List only Facebook Messenger conversations.
+     */
+    public function messengerIndex(Request $request): JsonResponse
+    {
+        $request->merge(['channel' => 'messenger']);
+        return $this->index($request);
+    }
+
+    /**
+     * List only Instagram Direct conversations.
+     */
+    public function instagramIndex(Request $request): JsonResponse
+    {
+        $request->merge(['channel' => 'instagram']);
+        return $this->index($request);
     }
 
     /**
@@ -130,10 +163,14 @@ class ConversationController extends Controller
         InstagramService $instagramService
     ): JsonResponse {
         $validated = $request->validate([
-            'message' => 'required|string|max:4096',
+            'message' => 'required_without:attachment_url|nullable|string|max:4096',
+            'attachment_url' => 'required_without:message|nullable|url|max:2048',
+            'attachment_type' => 'nullable|string|in:image,video,audio,file',
         ]);
 
-        $messageText = trim($validated['message']);
+        $messageText = isset($validated['message']) ? trim((string) $validated['message']) : '';
+        $attachmentUrl = $validated['attachment_url'] ?? null;
+        $attachmentType = $validated['attachment_type'] ?? 'image';
 
         $conversation = CcConversation::with('customer')->find($id);
 
@@ -158,8 +195,16 @@ class ConversationController extends Controller
                         'message' => 'Customer does not have a valid Facebook Page-Scoped ID (PSID).',
                     ], 422);
                 }
-                $apiResponse = $messengerService->sendText((string) $recipient, $messageText);
-                $externalMessageId = $apiResponse['message_id'] ?? null;
+
+                if (!empty($attachmentUrl)) {
+                    $apiResponse = $messengerService->sendAttachment((string) $recipient, $attachmentType, $attachmentUrl);
+                    $externalMessageId = $apiResponse['message_id'] ?? null;
+                }
+
+                if (!empty($messageText)) {
+                    $apiResponse = $messengerService->sendText((string) $recipient, $messageText);
+                    $externalMessageId = $apiResponse['message_id'] ?? $externalMessageId;
+                }
 
             } elseif ($channel === 'instagram') {
                 $recipient = $customer ? ($customer->instagram_id ?: $conversation->external_conversation_id) : $conversation->external_conversation_id;
@@ -169,8 +214,16 @@ class ConversationController extends Controller
                         'message' => 'Customer does not have a valid Instagram Scoped User ID (IGSID).',
                     ], 422);
                 }
-                $apiResponse = $instagramService->sendText((string) $recipient, $messageText);
-                $externalMessageId = $apiResponse['message_id'] ?? null;
+
+                if (!empty($attachmentUrl)) {
+                    $apiResponse = $instagramService->sendAttachment((string) $recipient, $attachmentType, $attachmentUrl);
+                    $externalMessageId = $apiResponse['message_id'] ?? null;
+                }
+
+                if (!empty($messageText)) {
+                    $apiResponse = $instagramService->sendText((string) $recipient, $messageText);
+                    $externalMessageId = $apiResponse['message_id'] ?? $externalMessageId;
+                }
 
             } else {
                 // WhatsApp default
@@ -190,10 +243,11 @@ class ConversationController extends Controller
                 'conversation_id' => $conversation->id,
                 'customer_id' => $customer ? $customer->id : null,
                 'direction' => 'outbound',
-                'message_type' => 'text',
+                'message_type' => !empty($attachmentUrl) && empty($messageText) ? $attachmentType : 'text',
                 'sender_type' => auth()->check() ? 'agent' : 'system',
                 'sender_id' => auth()->id(),
-                'message_body' => $messageText,
+                'message_body' => $messageText ?: ('[' . ucfirst($attachmentType) . ' attachment]'),
+                'attachment_url' => $attachmentUrl,
                 'external_message_id' => $externalMessageId,
                 'delivery_status' => 'sent',
                 'sent_at' => now(),
@@ -202,7 +256,7 @@ class ConversationController extends Controller
             // Update conversation last message details
             $conversation->update([
                 'last_message_at' => now(),
-                'last_message_preview' => Str::limit($messageText, 250),
+                'last_message_preview' => Str::limit($messageText ?: ('[' . ucfirst($attachmentType) . ' attachment]'), 250),
             ]);
 
             Log::info("Agent {$channel} reply sent", [
@@ -230,6 +284,36 @@ class ConversationController extends Controller
                 'message' => 'Failed to send message: ' . $e->getMessage(),
             ], 500);
         }
+    }
+
+    /**
+     * Mark a conversation and its messages as read.
+     */
+    public function markAsRead(int $id): JsonResponse
+    {
+        $conversation = CcConversation::find($id);
+
+        if (!$conversation) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Conversation not found.',
+            ], 404);
+        }
+
+        $conversation->update(['unread_count' => 0]);
+
+        CcMessage::where('conversation_id', $id)
+            ->where('direction', 'inbound')
+            ->whereNull('read_at')
+            ->update([
+                'read_at' => now(),
+                'delivery_status' => 'read',
+            ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Conversation marked as read.',
+        ]);
     }
 
     /**

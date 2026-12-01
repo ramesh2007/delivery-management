@@ -3,9 +3,14 @@
 namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\Role;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 class InstallationLevelController extends Controller
 {
@@ -142,6 +147,40 @@ class InstallationLevelController extends Controller
     public function team(Request $request): JsonResponse
     {
         try {
+            // Pull/sync technician users from ERPNext if an ERP token is available
+            $this->syncTechniciansFromErp($request);
+
+            // Query database for users whose ERP-synced role includes Technician
+            $dbTechnicians = User::with('roles')
+                ->where(function ($query) {
+                    $query->whereRaw('LOWER(role) = ?', ['technician'])
+                        ->orWhereHas('roles', function ($q) {
+                            $q->whereRaw('LOWER(name) = ?', ['technician']);
+                        });
+                })
+                ->get()
+                ->map(function (User $user) {
+                    $roles = $user->roles->pluck('name')->values()->all();
+                    if (empty($roles) && !empty($user->role)) {
+                        $roles = [$user->role];
+                    }
+
+                    return [
+                        'id' => $user->id,
+                        'name' => $user->name,
+                        'technician_id' => $user->id,
+                        'technician_name' => $user->name,
+                        'email' => $user->email,
+                        'username' => $user->username,
+                        'phone' => $user->phone,
+                        'erpnext_user_id' => $user->erpnext_user_id,
+                        'role' => 'Technician',
+                        'roles' => $roles,
+                    ];
+                })
+                ->values()
+                ->all();
+
             // Get location from query parameter
             // Example:
             // /api/admin/installation-level/teams?location_id=1
@@ -149,13 +188,15 @@ class InstallationLevelController extends Controller
             $rawLoc = $request->query('location_id')
                 ?? $request->query('LocationId');
 
-            // If no location specified, return all technicians
+            // If no location specified, return all technicians (DB/ERP first, fallback to constants)
             if ($rawLoc === null || $rawLoc === '') {
+                $technicians = !empty($dbTechnicians) ? $dbTechnicians : self::TECHNICIANS;
+
                 return response()->json([
                     'status' => 'success',
                     'message' => 'Team technicians retrieved successfully.',
-                    'count' => count(self::TECHNICIANS),
-                    'data' => self::TECHNICIANS,
+                    'count' => count($technicians),
+                    'data' => $technicians,
                 ], 200);
             }
 
@@ -178,14 +219,16 @@ class InstallationLevelController extends Controller
 
             $actualLocationId = (int) $location['location_id'];
 
-            // Get technician IDs assigned to this location
-            $technicianIds = self::LOCATION_TECHNICIANS[$actualLocationId] ?? [];
-
-            // Get technicians from temporary technician list
-            $technicians = collect(self::TECHNICIANS)
-                ->whereIn('id', $technicianIds)
-                ->values()
-                ->all();
+            if (!empty($dbTechnicians)) {
+                $technicians = $dbTechnicians;
+            } else {
+                // Fallback to temporary constant location mapping
+                $technicianIds = self::LOCATION_TECHNICIANS[$actualLocationId] ?? [];
+                $technicians = collect(self::TECHNICIANS)
+                    ->whereIn('id', $technicianIds)
+                    ->values()
+                    ->all();
+            }
 
             return response()->json([
                 'status' => 'success',
@@ -204,6 +247,98 @@ class InstallationLevelController extends Controller
                 'status' => 'error',
                 'message' => 'Failed to fetch team technicians: ' . $e->getMessage(),
             ], 500);
+        }
+    }
+
+    /**
+     * Pull users with the Technician role from ERPNext and sync them to local users/roles.
+     */
+    private function syncTechniciansFromErp(Request $request): void
+    {
+        try {
+            $erpToken = $request->user()?->erpnext_token;
+
+            if (empty($erpToken)) {
+                $erpToken = User::whereNotNull('erpnext_token')
+                    ->where('erpnext_token', '!=', '')
+                    ->latest('erpnext_synced_at')
+                    ->value('erpnext_token');
+            }
+
+            if (empty($erpToken)) {
+                return;
+            }
+
+            $baseUrl = rtrim((string) config('services.erpnext.base_url', 'https://halamama.rakonex.cc'), '/');
+
+            $response = Http::timeout(5)
+                ->acceptJson()
+                ->withHeaders([
+                    'Authorization' => $erpToken,
+                ])
+                ->get($baseUrl . '/api/resource/User', [
+                    'fields' => json_encode(['name', 'full_name', 'email', 'username', 'mobile_no', 'enabled']),
+                    'filters' => json_encode([
+                        ['Has Role', 'role', '=', 'Technician'],
+                        ['User', 'enabled', '=', 1],
+                    ]),
+                    'limit_page_length' => 100,
+                ]);
+
+            if ($response->failed()) {
+                Log::warning('ERPNext technician users sync failed', [
+                    'status' => $response->status(),
+                ]);
+                return;
+            }
+
+            $erpUsers = $response->json('data');
+            if (!is_array($erpUsers) || empty($erpUsers)) {
+                return;
+            }
+
+            $technicianRole = Role::firstOrCreate(['name' => 'Technician']);
+
+            foreach ($erpUsers as $erpUser) {
+                $erpUserId = $erpUser['name'] ?? null;
+                $email = $erpUser['email'] ?? (filter_var((string) $erpUserId, FILTER_VALIDATE_EMAIL) ? $erpUserId : null);
+                $username = $erpUser['username'] ?? $erpUserId;
+                $fullName = $erpUser['full_name'] ?? $username ?? $email;
+
+                if (empty($erpUserId) && empty($email)) {
+                    continue;
+                }
+
+                $user = User::where('erpnext_user_id', $erpUserId)
+                    ->when($email, fn ($q) => $q->orWhere('email', $email))
+                    ->when($username, fn ($q) => $q->orWhere('username', $username))
+                    ->first();
+
+                if (!$user) {
+                    $user = User::create([
+                        'name' => $fullName,
+                        'email' => $email ?: ($username . '@erpnext.local'),
+                        'username' => $username,
+                        'phone' => $erpUser['mobile_no'] ?? null,
+                        'password' => Hash::make(Str::random(24)),
+                        'role' => 'Technician',
+                        'status' => true,
+                        'erpnext_user_id' => $erpUserId,
+                        'erpnext_synced_at' => now(),
+                    ]);
+                } else {
+                    $user->update([
+                        'name' => $fullName ?: $user->name,
+                        'phone' => $erpUser['mobile_no'] ?? $user->phone,
+                        'erpnext_user_id' => $erpUserId ?: $user->erpnext_user_id,
+                        'erpnext_synced_at' => now(),
+                    ]);
+                }
+
+                $user->roles()->syncWithoutDetaching([$technicianRole->id]);
+            }
+        } catch (\Throwable $e) {
+            Log::warning('ERPNext technician sync error: ' . $e->getMessage());
         }
     }
 

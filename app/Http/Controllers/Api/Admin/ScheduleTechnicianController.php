@@ -707,6 +707,7 @@ class ScheduleTechnicianController extends Controller
                     $orderItem->update([
                         'assigned_to' => $technicianId,
                         'assigned_user_name' => $technicianName,
+                        'status' => 'scheduled',
                     ]);
 
                     try {
@@ -790,12 +791,12 @@ class ScheduleTechnicianController extends Controller
 
                 $orderInstallation->update($installationStatus);
 
+                $itemUpdateData = ['status' => 'scheduled'];
                 if (empty($orderItem->assigned_to)) {
-                    $orderItem->update([
-                        'assigned_to' => $technicianId,
-                        'assigned_user_name' => $technicianName,
-                    ]);
+                    $itemUpdateData['assigned_to'] = $technicianId;
+                    $itemUpdateData['assigned_user_name'] = $technicianName;
                 }
+                $orderItem->update($itemUpdateData);
 
                 try {
                     if (class_exists(OrderStatusLog::class)) {

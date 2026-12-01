@@ -24,6 +24,7 @@ class MainwareHousePickerManagementController extends Controller
      */
  
 
+
     public function installationOrdersPicker(Request $request): JsonResponse
     {
         try {
@@ -73,6 +74,7 @@ class MainwareHousePickerManagementController extends Controller
 
             // Find orders scheduled for the target date
             $query->where(function ($q) use ($targetDate) {
+
                 // Order-level technician schedule
                 $q->whereHas('technicianSchedules', function ($tq) use ($targetDate) {
                     $tq->where(function ($sub) use ($targetDate) {
@@ -83,6 +85,7 @@ class MainwareHousePickerManagementController extends Controller
 
                 // Item-level technician schedules
                 ->orWhereHas('items', function ($iq) use ($targetDate) {
+
                     $iq->whereHas('technicianSchedule', function ($tq) use ($targetDate) {
                         $tq->where(function ($sub) use ($targetDate) {
                             $sub->whereDate('scheduled_date', $targetDate)
@@ -263,21 +266,138 @@ class MainwareHousePickerManagementController extends Controller
                 $ordersCollection = collect($paginator->items());
             }
 
+            /*
+            * UPDATE SCHEDULED INSTALLATION STATUS
+            *
+            * order_items.status = scheduled
+            * order_installations.is_scheduled_assigned = 1
+            *
+            * Only update installable items with a valid schedule
+            * matching the requested date.
+            */
+            foreach ($ordersCollection as $order) {
+
+                // Find order-level schedule for target date
+                $orderSchedule = $order->technicianSchedules->first(
+                    function ($schedule) use ($targetDate) {
+                        $scheduleDate = $schedule->scheduled_date
+                            ?? $schedule->scheduled_at;
+
+                        return $scheduleDate &&
+                            Carbon::parse($scheduleDate)->toDateString() === $targetDate &&
+                            $schedule->status !== 'cancelled';
+                    }
+                );
+
+                foreach ($order->items as $item) {
+
+                    $installation = $item->installation;
+
+                    // Check whether item is installable
+                    $isInstallable = (bool) (
+                        $item->is_installable ||
+                        $installation ||
+                        $item->technicianSchedule ||
+                        $item->technicianSchedules->isNotEmpty()
+                    );
+
+                    if (!$isInstallable) {
+                        continue;
+                    }
+
+                    // Find item-level schedule for target date
+                    $itemSchedule = $item->technicianSchedules->first(
+                        function ($schedule) use ($targetDate) {
+                            $scheduleDate = $schedule->scheduled_date
+                                ?? $schedule->scheduled_at;
+
+                            return $scheduleDate &&
+                                Carbon::parse($scheduleDate)->toDateString() === $targetDate &&
+                                $schedule->status !== 'cancelled';
+                        }
+                    );
+
+                    // Fallback to single item schedule
+                    if (!$itemSchedule && $item->technicianSchedule) {
+                        $schedule = $item->technicianSchedule;
+
+                        $scheduleDate = $schedule->scheduled_date
+                            ?? $schedule->scheduled_at;
+
+                        if (
+                            $scheduleDate &&
+                            Carbon::parse($scheduleDate)->toDateString() === $targetDate &&
+                            $schedule->status !== 'cancelled'
+                        ) {
+                            $itemSchedule = $schedule;
+                        }
+                    }
+
+                    // Fallback to installation schedule
+                    if (!$itemSchedule && $installation?->technicianSchedule) {
+                        $schedule = $installation->technicianSchedule;
+
+                        $scheduleDate = $schedule->scheduled_date
+                            ?? $schedule->scheduled_at;
+
+                        if (
+                            $scheduleDate &&
+                            Carbon::parse($scheduleDate)->toDateString() === $targetDate &&
+                            $schedule->status !== 'cancelled'
+                        ) {
+                            $itemSchedule = $schedule;
+                        }
+                    }
+
+                    // Use item schedule first, then order schedule
+                    $displaySchedule = $itemSchedule ?? $orderSchedule;
+
+                    if (!$displaySchedule) {
+                        continue;
+                    }
+
+                    $scheduledDateValue = $displaySchedule->scheduled_date
+                        ?? $displaySchedule->scheduled_at;
+
+                    if (
+                        !$scheduledDateValue ||
+                        Carbon::parse($scheduledDateValue)->toDateString() !== $targetDate
+                    ) {
+                        continue;
+                    }
+
+                    // Update order_items.status
+                    if ($item->status !== 'scheduled') {
+                        $item->status = 'scheduled';
+                        $item->save();
+                    }
+
+                    // Update order_installations.is_scheduled_assigned
+                    if ($installation && !$installation->is_scheduled_assigned) {
+                        $installation->is_scheduled_assigned = 1;
+                        $installation->save();
+                    }
+                }
+            }
+
             // Format orders and return installation items only
             $formattedOrders = $ordersCollection
                 ->map(function (Order $order) use (
                     $targetDate,
                     $formatFlagImageUrl
                 ) {
+
                     // Find the order-level schedule for the target date
                     $orderSchedule = $order->technicianSchedules->first(
                         function ($schedule) use ($targetDate) {
-                            return $schedule->scheduled_date &&
-                                Carbon::parse(
-                                    $schedule->scheduled_date
-                                )->toDateString() === $targetDate;
+                            $scheduleDate = $schedule->scheduled_date
+                                ?? $schedule->scheduled_at;
+
+                            return $scheduleDate &&
+                                Carbon::parse($scheduleDate)->toDateString() === $targetDate &&
+                                $schedule->status !== 'cancelled';
                         }
-                    ) ?? $order->technicianSchedules->first();
+                    );
 
                     // Format installation items
                     $installationItems = $order->items
@@ -288,19 +408,51 @@ class MainwareHousePickerManagementController extends Controller
                         ) {
                             $installation = $item->installation;
 
-                            // Find the item schedule for the target date
+                            // Find item schedule for target date
                             $itemSchedule = $item->technicianSchedules->first(
                                 function ($schedule) use ($targetDate) {
-                                    return $schedule->scheduled_date &&
-                                        Carbon::parse(
-                                            $schedule->scheduled_date
-                                        )->toDateString() === $targetDate;
-                                }
-                            ) ?? $item->technicianSchedule
-                                ?? $installation?->technicianSchedule;
+                                    $scheduleDate = $schedule->scheduled_date
+                                        ?? $schedule->scheduled_at;
 
-                            // An item is installable if it has an installation
-                            // flag, installation record, or item schedule
+                                    return $scheduleDate &&
+                                        Carbon::parse($scheduleDate)->toDateString() === $targetDate &&
+                                        $schedule->status !== 'cancelled';
+                                }
+                            );
+
+                            // Fallback to single item schedule
+                            if (!$itemSchedule && $item->technicianSchedule) {
+                                $schedule = $item->technicianSchedule;
+
+                                $scheduleDate = $schedule->scheduled_date
+                                    ?? $schedule->scheduled_at;
+
+                                if (
+                                    $scheduleDate &&
+                                    Carbon::parse($scheduleDate)->toDateString() === $targetDate &&
+                                    $schedule->status !== 'cancelled'
+                                ) {
+                                    $itemSchedule = $schedule;
+                                }
+                            }
+
+                            // Fallback to installation schedule
+                            if (!$itemSchedule && $installation?->technicianSchedule) {
+                                $schedule = $installation->technicianSchedule;
+
+                                $scheduleDate = $schedule->scheduled_date
+                                    ?? $schedule->scheduled_at;
+
+                                if (
+                                    $scheduleDate &&
+                                    Carbon::parse($scheduleDate)->toDateString() === $targetDate &&
+                                    $schedule->status !== 'cancelled'
+                                ) {
+                                    $itemSchedule = $schedule;
+                                }
+                            }
+
+                            // Check installable item
                             $isInstallable = (bool) (
                                 $item->is_installable ||
                                 $installation ||
@@ -315,12 +467,17 @@ class MainwareHousePickerManagementController extends Controller
                             // Use item schedule, falling back to order schedule
                             $displaySchedule = $itemSchedule ?? $orderSchedule;
 
-                            // Format scheduled date
                             $scheduledDate = $displaySchedule?->scheduled_date
                                 ? Carbon::parse(
                                     $displaySchedule->scheduled_date
                                 )->toDateString()
-                                : $targetDate;
+                                : (
+                                    $displaySchedule?->scheduled_at
+                                        ? Carbon::parse(
+                                            $displaySchedule->scheduled_at
+                                        )->toDateString()
+                                        : $targetDate
+                                );
 
                             // Flag image
                             $flagImageUrl = null;
@@ -349,7 +506,7 @@ class MainwareHousePickerManagementController extends Controller
                                 ? 'VS'
                                 : null;
 
-                            // Return only the required item fields
+                            // Return required item fields
                             return [
                                 'line_item_id' => $item->line_item_id,
                                 'product_id' => $item->product_id,
@@ -385,9 +542,15 @@ class MainwareHousePickerManagementController extends Controller
                         ? Carbon::parse(
                             $orderSchedule->scheduled_date
                         )->toDateString()
-                        : $targetDate;
+                        : (
+                            $orderSchedule?->scheduled_at
+                                ? Carbon::parse(
+                                    $orderSchedule->scheduled_at
+                                )->toDateString()
+                                : $targetDate
+                        );
 
-                    // Return only the required order fields
+                    // Return required order fields
                     return [
                         'order_number' => $order->order_number,
                         'status' => $order->status,
@@ -443,6 +606,7 @@ class MainwareHousePickerManagementController extends Controller
             ], 500);
         }
     }
+
 
     public function assignInstallationOrdersToPicker(Request $request): JsonResponse
     {
@@ -1149,7 +1313,6 @@ class MainwareHousePickerManagementController extends Controller
                     ->where('order_id', $order->id)
                     ->whereIn('line_item_id', $requestedIds->all())
                     ->where('is_installable', true)
-                    ->lockForUpdate()
                     ->get();
 
                 /*

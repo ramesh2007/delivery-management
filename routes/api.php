@@ -373,12 +373,17 @@ Route::prefix('customer-care')->group(function () {
         Route::get('/webhook', [MessengerWebhookController::class, 'verify']);
         Route::get('/webhook/logs', [MessengerWebhookController::class, 'logs']);
         Route::post('/webhook', [MessengerWebhookController::class, 'receive']);
+        Route::get('/conversations', [ConversationController::class, 'messengerIndex']);
+        Route::get('/subscribe', [MessengerWebhookController::class, 'subscribe']);
+        Route::get('/debug', [MessengerWebhookController::class, 'debug']);
+        Route::match(['get', 'post'], '/sync', [MessengerWebhookController::class, 'sync']);
     });
 
     Route::prefix('instagram')->group(function () {
         Route::get('/webhook', [InstagramWebhookController::class, 'verify']);
         Route::get('/webhook/logs', [InstagramWebhookController::class, 'logs']);
         Route::post('/webhook', [InstagramWebhookController::class, 'receive']);
+        Route::get('/conversations', [ConversationController::class, 'instagramIndex']);
     });
     
     // Conversations & Messages (for React.js Customer Care Dashboard)
@@ -388,5 +393,6 @@ Route::prefix('customer-care')->group(function () {
         Route::get('/{id}', [ConversationController::class, 'show']);
         Route::get('/{id}/messages', [ConversationController::class, 'messages']);
         Route::post('/{id}/reply', [ConversationController::class, 'reply']);
+        Route::post('/{id}/read', [ConversationController::class, 'markAsRead']);
     });
 });

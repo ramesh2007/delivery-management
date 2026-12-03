@@ -15,18 +15,18 @@ use Illuminate\Support\Facades\Cache;
 
 class ShopifyService
 {
-    protected string $apiKey;
-    protected string $apiSecret;
-    protected string $scopes;
-    protected string $redirectUri;
+    protected string $apiKey = '';
+    protected string $apiSecret = '';
+    protected string $scopes = 'read_products,read_orders';
+    protected string $redirectUri = '';
     protected string $apiVersion = '2026-07';
 
     public function __construct()
     {
-        $this->apiKey = config('services.shopify.api_key', '');
-        $this->apiSecret = config('services.shopify.api_secret', '');
-        $this->scopes = config('services.shopify.scopes', 'read_products,read_orders');
-        $this->redirectUri = config('services.shopify.redirect_uri', '');
+        $this->apiKey = (string) (config('services.shopify.api_key') ?? '');
+        $this->apiSecret = (string) (config('services.shopify.api_secret') ?? '');
+        $this->scopes = (string) (config('services.shopify.scopes') ?? 'read_products,read_orders');
+        $this->redirectUri = (string) (config('services.shopify.redirect_uri') ?? '');
     }
 
     /**

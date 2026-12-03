@@ -40,6 +40,7 @@ use App\Modules\CustomerCare\Controllers\WhatsAppTestController;
 use App\Modules\CustomerCare\Controllers\MessengerWebhookController;
 use App\Modules\CustomerCare\Controllers\InstagramWebhookController;
 use App\Modules\CustomerCare\Controllers\ConversationController;
+use App\Modules\CustomerCare\Controllers\CustomerOrderHistoryController;
 
 
 Route::post('/login', [AuthController::class, 'login']);
@@ -126,20 +127,20 @@ Route::prefix('admin')->group(function () {
     //Pickers 
     Route::get('/get-pickers-list', [PickerAdminController::class, 'getPickersList']);
     Route::any('/assign-items-by-picker', [PickerAdminController::class, 'assignItemsByPicker']);
-    Route::any('orders/unassign-picker-items',[PickerAdminController::class,'unassignItemsByPicker']);
+    Route::any('orders/unassign-picker-items', [PickerAdminController::class, 'unassignItemsByPicker']);
     Route::post('/orders/order-wise-picker-unassign', [PickerAdminController::class, 'unassignOrderWithItems']);
 
     //Packers
     Route::get('/get-packers-list', [PackerAdminController::class, 'getPackersList']);
     Route::post('/orders/assign-packer-items', [PackerAdminController::class, 'assignPackerWithItems']);
- 
+
     // Scheduled and Installation Controller
 
     Route::match(['get', 'post'], '/scheduled-installation', [ScheduledInstallationController::class, 'store']);
     Route::get('/scheduled-installation/list', [ScheduledInstallationController::class, 'index']);
     Route::match(['get', 'post'], '/technician-scheduled-list', [ScheduleController::class, 'technicianScheduledList']);
     Route::any('/installation-completed', [ScheduleController::class, 'installationCompleted']);
-    Route::get('/installation-itmes/main-warehouse-picked',[ScheduledInstallationController::class,'mainwarehousePicked']);
+    Route::get('/installation-itmes/main-warehouse-picked', [ScheduledInstallationController::class, 'mainwarehousePicked']);
     Route::match(['get', 'post'], '/orders/scheduled-items', [ScheduleController::class, 'scheduledItems']);
 
     // Installation Level - Locations & Teams (Technicians)
@@ -160,15 +161,15 @@ Route::prefix('admin')->group(function () {
     Route::post('/orders/return-replacement', [ReturnReplacementController::class, 'createReturnReplacement']);
     Route::get('/orders/get-return-replacements', [ReturnReplacementController::class, 'getReturnReplacements']);
     //Delivery Sla Settings 
-    Route::match(['get', 'post'],'/delivery-schedule-settings', [DeliveryScheduleSettingsController::class, 'createDeliveryScheduleSettings']);
-    Route::match(['get','post'],'/delivery-sla-settings', [DeliverySlaSettingsController::class, 'getDeliverySlaSettings']);
-    Route::match(['get','post'],'/delivery-benchmark-settings',[DeliveryBenchmarkSettingsController::class, 'getDeliveryBenchmarkSettings']);
+    Route::match(['get', 'post'], '/delivery-schedule-settings', [DeliveryScheduleSettingsController::class, 'createDeliveryScheduleSettings']);
+    Route::match(['get', 'post'], '/delivery-sla-settings', [DeliverySlaSettingsController::class, 'getDeliverySlaSettings']);
+    Route::match(['get', 'post'], '/delivery-benchmark-settings', [DeliveryBenchmarkSettingsController::class, 'getDeliveryBenchmarkSettings']);
 
 });
 
 
 // Flutter App Order Management API Endpoints (Sync, Item Status update, Picker Assignment, User Logs)
-Route::prefix('mobile')->group(function(){
+Route::prefix('mobile')->group(function () {
     Route::post('/login', [AuthController::class, 'login']);
     //Picker apis.
     Route::get('/orders', [PickerManagementController::class, 'index']);
@@ -183,10 +184,10 @@ Route::prefix('mobile')->group(function(){
     Route::any('/orders/items/update-status', [PickerManagementController::class, 'updateItemStatus']);
     Route::post('/orders/items/picker/update-status', [PickerManagementController::class, 'pickerupdateItemStatus']);
     //MainwareHousePickerManagementController
-    Route::any('/installation-orders/picker',[MainwareHousePickerManagementController::class, 'installationOrdersPicker']);
-    Route::any('/mainware-house/picker/assign-installation-orders',[MainwareHousePickerManagementController::class, 'assignInstallationOrdersToPicker']);
-    Route::any('/mainware-house/picker/update-status',[MainwareHousePickerManagementController::class, 'updateStatus']);
-    Route::get('/mainware-house/picker/{id}',[MainwareHousePickerManagementController::class, 'getInstallationOrdersByPickerId']);
+    Route::any('/installation-orders/picker', [MainwareHousePickerManagementController::class, 'installationOrdersPicker']);
+    Route::any('/mainware-house/picker/assign-installation-orders', [MainwareHousePickerManagementController::class, 'assignInstallationOrdersToPicker']);
+    Route::any('/mainware-house/picker/update-status', [MainwareHousePickerManagementController::class, 'updateStatus']);
+    Route::get('/mainware-house/picker/{id}', [MainwareHousePickerManagementController::class, 'getInstallationOrdersByPickerId']);
     // Assign and Unassign Picker with Order Items Array API Endpoints
     Route::post('/orders/assign-picker-items', [PickerManagementController::class, 'assignOrderWithItems']);
     Route::post('/orders/picker/assign-items', [PickerManagementController::class, 'assignOrderWithItems']);
@@ -264,7 +265,7 @@ Route::prefix('mobile')->group(function(){
     // Flutter App API to update driver status (assigned, accepted, started, delivered, cancelled, refund, exchange)
     Route::post('/driver/update-status', [DeliveryManagementController::class, 'updateDriverStatus']);
     Route::post('/driver-orders/update-status', [DeliveryManagementController::class, 'updateDriverStatus']);
-    
+
     // Scheduled installations
     Route::match(['get', 'post'], 'scheduled/get/{installer_userid?}', [ScheduledInstallationMobileController::class, 'getScheduledInstallationByInstallerUserId']);
     Route::match(['get', 'post'], 'scheduled/in-progress/{installer_userid?}', [ScheduledInstallationMobileController::class, 'getInProgressInstallationsByInstallerUserId']);
@@ -283,7 +284,7 @@ Route::prefix('mobile')->group(function(){
     Route::match(['get', 'post'], '/packer/dashboard/{packer_id?}', [DashboardController::class, 'packerDashboard']);
     Route::match(['get', 'post'], '/driver/dashboard/{driver_id?}', [DashboardController::class, 'driverDashboard']);
     Route::match(['get', 'post'], '/installer/dashboard/{installer_id?}', [DashboardController::class, 'installationDashboard']);
-    
+
     Route::match(['get', 'post'], 'driver/partially-cancelled', [DeliveryManagementController::class, 'PartiallyCancelledOrder']);
     Route::match(['get', 'post'], 'orders/driver/partially-cancelled', [DeliveryManagementController::class, 'PartiallyCancelledOrder']);
 });
@@ -457,3 +458,50 @@ Route::get('/admin/order/{order}', [\App\Http\Controllers\Api\ResourceController
 Route::get('/order-details/{order}', [\App\Http\Controllers\Api\ResourceController::class, 'salesOrderDetail'])
     ->where('order', '.*');
 
+/*
+|--------------------------------------------------------------------------
+| Customer Care Module Routes
+|--------------------------------------------------------------------------
+*/
+
+Route::prefix('customer-care')->group(function () {
+
+    Route::get('/health', [HealthController::class, 'index']);
+    Route::prefix('whatsapp')->group(function () {
+        Route::get('/webhook', [WhatsAppWebhookController::class, 'verify']);
+        Route::post('/webhook', [WhatsAppWebhookController::class, 'receive']);
+        Route::get('/webhook/logs', [WhatsAppWebhookController::class, 'logs']);
+        Route::post('/test-send', [WhatsAppTestController::class, 'send']);
+    });
+    Route::prefix('messenger')->group(function () {
+        Route::get('/webhook', [MessengerWebhookController::class, 'verify']);
+        Route::get('/webhook/logs', [MessengerWebhookController::class, 'logs']);
+        Route::post('/webhook', [MessengerWebhookController::class, 'receive']);
+        Route::get('/conversations', [ConversationController::class, 'messengerIndex']);
+        Route::get('/subscribe', [MessengerWebhookController::class, 'subscribe']);
+        Route::get('/debug', [MessengerWebhookController::class, 'debug']);
+        Route::match(['get', 'post'], '/sync', [MessengerWebhookController::class, 'sync']);
+    });
+
+    Route::prefix('instagram')->group(function () {
+        Route::get('/webhook', [InstagramWebhookController::class, 'verify']);
+        Route::get('/webhook/logs', [InstagramWebhookController::class, 'logs']);
+        Route::post('/webhook', [InstagramWebhookController::class, 'receive']);
+        Route::get('/conversations', [ConversationController::class, 'instagramIndex']);
+    });
+
+    // Conversations & Messages (for React.js Customer Care Dashboard)
+    Route::prefix('conversations')->group(function () {
+        Route::get('/', [ConversationController::class, 'index']);
+        Route::post('/start', [ConversationController::class, 'startNew']);
+        Route::get('/{id}', [ConversationController::class, 'show']);
+        Route::get('/{id}/messages', [ConversationController::class, 'messages']);
+        Route::post('/{id}/reply', [ConversationController::class, 'reply']);
+        Route::post('/{id}/read', [ConversationController::class, 'markAsRead']);
+    });
+});
+
+// Customer Care Order History Route
+Route::prefix('customer-care')->group(function () {
+    Route::get('/customers/{phone}/orders', [CustomerOrderHistoryController::class, 'index']);
+});

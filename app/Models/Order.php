@@ -37,6 +37,7 @@ class Order extends Model
         'delivered_by',
         'delivered_user_name',
         'delivered_at',
+        'delivery_slip',
         'created_at',
         'updated_at',
     ];

@@ -699,22 +699,42 @@ class ScheduledInstallationMobileController extends Controller
                     });
             });
 
-            // Optional keyword search
+            // Optional keyword search (supports partial order numbers like "1", "12", "120", "1209")
             if ($request->filled('search')) {
-                $search = trim($request->input('search'));
-                $cleanSearch = trim(ltrim($search, '#'));
-                $ordersQuery->where(function ($q) use ($search, $cleanSearch) {
-                    $q->where('order_number', 'like', "%{$search}%")
-                        ->orWhere('order_number', 'like', "%{$cleanSearch}%")
-                        ->orWhere('customer_name', 'like', "%{$search}%")
-                        ->orWhere('customer_phone', 'like', "%{$search}%")
-                        ->orWhereHas('items', function ($iq) use ($search) {
-                            $iq->where('is_installable', true)
-                                ->where(function ($piq) use ($search) {
-                                    $piq->where('product_name', 'like', "%{$search}%")
-                                        ->orWhere('product_code', 'like', "%{$search}%");
-                                });
-                        });
+                $rawSearch = trim((string) $request->input('search'));
+                $cleanSearch = trim(ltrim($rawSearch, '#'));
+
+                $escapedRaw = addcslashes($rawSearch, '%_\\');
+                $escapedClean = addcslashes($cleanSearch, '%_\\');
+
+                $ordersQuery->where(function ($q) use ($escapedRaw, $escapedClean, $idStr, $installerName) {
+                    $q->where('order_number', 'like', "%{$escapedRaw}%");
+
+                    if ($escapedClean !== '' && $escapedClean !== $escapedRaw) {
+                        $q->orWhere('order_number', 'like', "%{$escapedClean}%");
+                    }
+
+                    $q->orWhere('customer_name', 'like', "%{$escapedRaw}%")
+                        ->orWhere('customer_phone', 'like', "%{$escapedRaw}%");
+
+                    $q->orWhereHas('items', function ($iq) use ($escapedRaw, $escapedClean, $idStr, $installerName) {
+                        $iq->where('is_installable', true)
+                            ->where(function ($sub) use ($idStr, $installerName) {
+                                $sub->where('assigned_to', $idStr);
+                                if (!empty($installerName)) {
+                                    $sub->orWhere('assigned_user_name', $installerName);
+                                }
+                            })
+                            ->where(function ($piq) use ($escapedRaw, $escapedClean) {
+                                $piq->where('product_name', 'like', "%{$escapedRaw}%")
+                                    ->orWhere('product_code', 'like', "%{$escapedRaw}%");
+
+                                if ($escapedClean !== '' && $escapedClean !== $escapedRaw) {
+                                    $piq->orWhere('product_name', 'like', "%{$escapedClean}%")
+                                        ->orWhere('product_code', 'like', "%{$escapedClean}%");
+                                }
+                            });
+                    });
                 });
             }
 
@@ -810,6 +830,8 @@ class ScheduledInstallationMobileController extends Controller
                         'customer_name' => $order->customer_name ?? 'N/A',
                         'customer_phone' => $order->customer_phone ?? 'N/A',
                         'delivery_address' => $order->delivery_address ?? 'N/A',
+                        'product_tags' => $item->product_tags ?? null,
+                        'gift_wrap' => $item->gift_wrap ?? null,
                         'installation' => [
                             'id' => $installation?->id,
                             'order_item_id' => $installation?->order_item_id ?? $item->id,
@@ -866,6 +888,8 @@ class ScheduledInstallationMobileController extends Controller
                         ];
                     })->values();
 
+                $firstItem = $inProgressItems->first();
+
                 return [
                     'id' => $order->id,
                     'order_id' => $order->id,
@@ -893,8 +917,8 @@ class ScheduledInstallationMobileController extends Controller
                     'installation_items' => $mappedItems,
                     'order_installations' => $orderInstallations,
                     'installations' => $orderInstallations,
-                    'product_tags' => $item->product_tags ?? null,
-                    'gift_wrap' => $item->gift_wrap ?? null,
+                    'product_tags' => $firstItem?->product_tags ?? null,
+                    'gift_wrap' => $firstItem?->gift_wrap ?? null,
                 ];
             })->filter(function ($ord) {
                 return $ord['items_count'] > 0;
@@ -909,8 +933,6 @@ class ScheduledInstallationMobileController extends Controller
                 'items_count' => count($flattenedItems),
                 'data' => $formattedOrders,
                 'items_list' => $flattenedItems,
-                'product_tags' => $item->product_tags ?? null,
-                'gift_wrap' => $item->gift_wrap ?? null,
             ], 200);
 
         } catch (Exception $e) {
@@ -2627,22 +2649,36 @@ class ScheduledInstallationMobileController extends Controller
                         });
                 });
 
-            // Optional keyword search
+            // Optional keyword search (supports partial order numbers like "1", "12", "120", "1209")
             if ($request->filled('search')) {
-                $search = trim($request->input('search'));
-                $cleanSearch = trim(ltrim($search, '#'));
-                $ordersQuery->where(function ($q) use ($search, $cleanSearch) {
-                    $q->where('order_number', 'like', "%{$search}%")
-                        ->orWhere('order_number', 'like', "%{$cleanSearch}%")
-                        ->orWhere('customer_name', 'like', "%{$search}%")
-                        ->orWhere('customer_phone', 'like', "%{$search}%")
-                        ->orWhereHas('items', function ($iq) use ($search) {
-                            $iq->where('is_installable', true)
-                                ->where(function ($piq) use ($search) {
-                                    $piq->where('product_name', 'like', "%{$search}%")
-                                        ->orWhere('product_code', 'like', "%{$search}%");
-                                });
-                        });
+                $rawSearch = trim((string) $request->input('search'));
+                $cleanSearch = trim(ltrim($rawSearch, '#'));
+
+                $escapedRaw = addcslashes($rawSearch, '%_\\');
+                $escapedClean = addcslashes($cleanSearch, '%_\\');
+
+                $ordersQuery->where(function ($q) use ($escapedRaw, $escapedClean) {
+                    $q->where('order_number', 'like', "%{$escapedRaw}%");
+
+                    if ($escapedClean !== '' && $escapedClean !== $escapedRaw) {
+                        $q->orWhere('order_number', 'like', "%{$escapedClean}%");
+                    }
+
+                    $q->orWhere('customer_name', 'like', "%{$escapedRaw}%")
+                        ->orWhere('customer_phone', 'like', "%{$escapedRaw}%");
+
+                    $q->orWhereHas('items', function ($iq) use ($escapedRaw, $escapedClean) {
+                        $iq->where('is_installable', true)
+                            ->where(function ($piq) use ($escapedRaw, $escapedClean) {
+                                $piq->where('product_name', 'like', "%{$escapedRaw}%")
+                                    ->orWhere('product_code', 'like', "%{$escapedRaw}%");
+
+                                if ($escapedClean !== '' && $escapedClean !== $escapedRaw) {
+                                    $piq->orWhere('product_name', 'like', "%{$escapedClean}%")
+                                        ->orWhere('product_code', 'like', "%{$escapedClean}%");
+                                }
+                            });
+                    });
                 });
             }
 
@@ -3443,7 +3479,8 @@ class ScheduledInstallationMobileController extends Controller
                     // Safe item status update
                     try {
                         $item->update(['status' => 'delivered']);
-                    } catch (\Throwable $e) {}
+                    } catch (\Throwable $e) {
+                    }
                 }
 
                 // 4. Update technician_scheduled if present

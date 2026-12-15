@@ -44,9 +44,18 @@ return [
         'redirect_uri' => env('SHOPIFY_REDIRECT_URI', 'https://delivery-management.hmws.qatar123.com/public/shopify/callback'),
     ],
 
+    'order_sync' => [
+        'mode' => strtolower((string) env('ORDER_SYNC_MODE', 'shopify')),
+    ],
+
     'erpnext' => [
         'base_url' => env('ERPNEXT_BASE_URL', 'https://halamama.rakonex.cc'),
         'login_endpoint' => env('ERPNEXT_LOGIN_ENDPOINT', '/api/method/warehouse_management.api.login.mobile_login'),
+        'api_key' => env('ERPNEXT_API_KEY'),
+        'api_secret' => env('ERPNEXT_API_SECRET'),
+        'orders_pull_endpoint' => env('ERPNEXT_ORDERS_PULL_ENDPOINT', '/api/resource/Sales Order'),
+        'return_endpoint' => env('ERPNEXT_RETURN_ENDPOINT'),
+        'delivery_status_endpoint' => env('ERPNEXT_DELIVERY_STATUS_ENDPOINT'),
     ],
     'whatsapp' => [
         'api_version' => env('WHATSAPP_API_VERSION', 'v26.0'),

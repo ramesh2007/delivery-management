@@ -193,6 +193,10 @@ class ReturnReplacementController extends Controller
                 'status' => 'open',
             ]);
 
+            if (app(\App\Services\ErpOrderSyncService::class)->isErpMode()) {
+                app(\App\Services\ErpOrderSyncService::class)->pushReturnToErp($returnReplacement, $order, $item);
+            }
+
             $affectedItems[] = [
                 'item_id' => $item->id,
                 'line_item_id' => $item->line_item_id,

@@ -353,6 +353,15 @@ class OrderManagementController extends Controller
      */
     public function syncShopify(Request $request)
     {
+        if (strtolower((string) config('services.order_sync.mode', 'shopify')) === 'erp' && !$request->boolean('force')) {
+            return response()->json([
+                'success' => true,
+                'skipped' => true,
+                'order_sync_mode' => 'erp',
+                'message' => 'Skipped: ORDER_SYNC_MODE is set to erp.',
+            ], 200);
+        }
+
         $shop = $request->input('shop');
         $accessToken = $request->input('access_token');
 

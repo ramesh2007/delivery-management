@@ -25,6 +25,9 @@ class TechnicianScheduled extends Model
         'end_time',
         'taken_time_in_mins',
         'scheduled_at',
+        'received_at',
+        'started_at',
+        'rescheduled_at',
         'zone',
         'building',
         'unit',
@@ -33,14 +36,22 @@ class TechnicianScheduled extends Model
         'customer_name',
         'customer_phone',
         'status',
+        'pending_reason',
+        'pending_remarks',
+        'last_completed_stage',
         'notes',
         'images',
         'completed_at',
+        'created_by',
+        'updated_by',
     ];
 
     protected $casts = [
         'scheduled_date'     => 'date',
         'scheduled_at'       => 'datetime',
+        'received_at'        => 'datetime',
+        'started_at'         => 'datetime',
+        'rescheduled_at'     => 'datetime',
         'taken_time_in_mins' => 'integer',
         'completed_at'       => 'datetime',
         'images'             => 'array',
@@ -87,6 +98,22 @@ class TechnicianScheduled extends Model
     }
 
     /**
+     * Get the user who created this schedule.
+     */
+    public function creator(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'created_by');
+    }
+
+    /**
+     * Get the user who last updated this schedule.
+     */
+    public function updater(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'updated_by');
+    }
+
+    /**
      * Dynamically count reschedules from history without extra database columns.
      */
     public function getRescheduleCountAttribute(): int
@@ -95,10 +122,14 @@ class TechnicianScheduled extends Model
     }
 
     /**
-     * Dynamically retrieve latest reschedule timestamp from history table.
+     * Retrieve reschedule timestamp from column or fall back to latest history record.
      */
-    public function getRescheduledAtAttribute()
+    public function getRescheduledAtAttribute($value = null)
     {
+        if (!empty($value)) {
+            return \Carbon\Carbon::parse($value);
+        }
+
         return $this->histories()->latest()->value('created_at');
     }
 }

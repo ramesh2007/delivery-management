@@ -127,6 +127,16 @@ class ScheduleController extends Controller
                 ['is_scheduled_assigned' => (bool) $isScheduledAssigned]
             );
 
+            // Cancel any active technician_scheduled row when unscheduling
+            if (!$isScheduledAssigned) {
+                TechnicianScheduled::where('order_item_id', $orderItem->id)
+                    ->whereNotIn('status', ['cancelled', 'completed'])
+                    ->update([
+                        'status' => 'cancelled',
+                        'updated_by' => Auth::id(),
+                    ]);
+            }
+
             // 6. Audit logging in OrderStatusLog
             try {
                 if (class_exists(OrderStatusLog::class)) {
@@ -396,9 +406,17 @@ class ScheduleController extends Controller
 
             /*
             |--------------------------------------------------------------------------
-            | Installation type
+            | Installation type & awaiting_only filter
             |--------------------------------------------------------------------------
             */
+            if ($request->boolean('awaiting_only') || (string) $request->input('awaiting_only') === '1') {
+                $query->whereHas('installation', function ($installationQuery) {
+                    $installationQuery->where('is_scheduled_assigned', true);
+                })->whereDoesntHave('technicianSchedules', function ($tq) {
+                    $tq->whereNotIn('status', ['cancelled', 'completed']);
+                });
+            }
+
             $installationType = $request->input('installation_type')
                 ?? $request->query('installation_type');
 
@@ -520,6 +538,20 @@ class ScheduleController extends Controller
                         ] : null,
 
                         // View/action timestamps
+                        'order_created_at' => $order?->created_at?->toIso8601String(),
+                        'installation_created_at' => $installation?->created_at?->toIso8601String(),
+                        'order' => $order ? [
+                            'id' => $order->id,
+                            'order_number' => $order->order_number,
+                            'created_at' => $order->created_at?->toIso8601String(),
+                        ] : null,
+                        'installation' => $installation ? [
+                            'id' => $installation->id,
+                            'installation_type' => $installation->installation_type,
+                            'installation_level' => $installation->installation_level,
+                            'is_scheduled_assigned' => (bool) $installation->is_scheduled_assigned,
+                            'created_at' => $installation->created_at?->toIso8601String(),
+                        ] : null,
                         'created_at' => $item->created_at?->toIso8601String(),
                         'updated_at' => $item->updated_at?->toIso8601String(),
                     ];
@@ -702,21 +734,46 @@ class ScheduleController extends Controller
         try {
             $query = TechnicianScheduled::with([
                 'order:id,order_number,customer_name,customer_phone,delivery_address,status,total_amount,notes,created_at',
-                'orderItem:id,order_id,line_item_id,product_id,product_name,product_code,barcode,image,quantity,unit_price,status,is_installable,product_tags,gift_wrap,gift_message,created_at,updated_at',
+                'orderItem:id,order_id,line_item_id,product_id,product_name,product_code,barcode,image,quantity,unit_price,status,is_installable,product_tags,gift_wrap,gift_message,assigned_to,assigned_user_name,assigned_at,picked_by,picked_user_name,picked_at,created_at,updated_at',
                 'installation:id,order_item_id,installation_type,installation_level,is_scheduled_assigned,created_at,updated_at',
                 'technician:id,name,email,phone,status',
+                'creator:id,name',
+                'updater:id,name',
                 'histories' => function ($hq) {
                     $hq->orderBy('id', 'desc');
                 },
             ]);
 
-            // 1. Status Filter: Defaults to 'scheduled' and 'rescheduled'
+            // 1. Tab / Status Filter
+            $tabInput = strtolower(trim((string) ($request->input('tab') ?? '')));
             $statusInput = $request->input('status');
-            if (!empty($statusInput) && $statusInput !== 'all') {
+            $today = Carbon::today()->toDateString();
+
+            if ($tabInput !== '') {
+                if ($tabInput === 'scheduled') {
+                    $query->whereIn('status', ['scheduled', 'rescheduled'])
+                        ->whereHas('orderItem', function ($iq) {
+                            $iq->where('status', '!=', 'picked');
+                        });
+                } elseif (in_array($tabInput, ['received_started', 'technician_received'], true)) {
+                    $query->whereIn('status', ['received', 'started', 'in_progress']);
+                } elseif ($tabInput === 'installation_pending') {
+                    $query->where(function ($q) use ($today) {
+                        $q->where('status', 'installation_pending')
+                            ->orWhere(function ($overdue) use ($today) {
+                                $overdue->whereDate('scheduled_date', '<', $today)
+                                    ->whereNotIn('status', ['completed', 'cancelled']);
+                            });
+                    });
+                }
+            } elseif (!empty($statusInput) && $statusInput !== 'all') {
                 if (is_array($statusInput)) {
                     $query->whereIn('status', $statusInput);
                 } else {
                     $statuses = array_filter(array_map('trim', explode(',', (string) $statusInput)));
+                    if (in_array('received_started', $statuses, true)) {
+                        $statuses = array_values(array_unique(array_merge($statuses, ['received', 'started', 'in_progress'])));
+                    }
                     if (count($statuses) > 1) {
                         $query->whereIn('status', $statuses);
                     } else {
@@ -778,14 +835,29 @@ class ScheduleController extends Controller
                 $query->where('order_item_id', $request->input('order_item_id'));
             }
 
-            // 6. Scheduled Date Filter
-            $date = $request->input('scheduled_date') ?? $request->input('date');
-            if (!empty($date)) {
-                $query->whereDate('scheduled_date', $date);
+            // 3b. Picker Filter
+            if ($request->filled('picker_id')) {
+                $pickerId = $request->input('picker_id');
+                $query->whereHas('orderItem', function ($iq) use ($pickerId) {
+                    $iq->where('picked_by', $pickerId)
+                        ->orWhere('assigned_to', $pickerId);
+                });
             }
 
-            $fromDate = $request->input('from_date') ?? $request->input('start_date');
-            $toDate = $request->input('to_date') ?? $request->input('end_date');
+            // 6. Scheduled Date Filter (matches scheduled_date OR DATE(rescheduled_at))
+            $date = $request->input('scheduled_date') ?? $request->input('date');
+            if (!empty($date)) {
+                $query->where(function ($q) use ($date) {
+                    $q->whereDate('scheduled_date', $date)
+                        ->orWhereDate('rescheduled_at', $date)
+                        ->orWhereHas('histories', function ($hq) use ($date) {
+                            $hq->whereDate('created_at', $date);
+                        });
+                });
+            }
+
+            $fromDate = $request->input('date_from') ?? $request->input('from_date') ?? $request->input('start_date');
+            $toDate = $request->input('date_to') ?? $request->input('to_date') ?? $request->input('end_date');
             if (!empty($fromDate)) {
                 $query->whereDate('scheduled_date', '>=', $fromDate);
             }
@@ -813,7 +885,28 @@ class ScheduleController extends Controller
                       ->orderBy('id', 'desc');
             }
 
-            // 9. Pagination
+            // 9. Compute accurate tab_counts across active workflow stages
+            $tabCounts = [
+                'scheduled' => TechnicianScheduled::whereIn('status', ['scheduled', 'rescheduled'])
+                    ->whereHas('orderItem', fn($iq) => $iq->where('status', '!=', 'picked'))
+                    ->count(),
+                'main_warehouse_picked' => OrderItem::where('status', 'picked')
+                    ->where('is_installable', true)
+                    ->whereHas('technicianSchedules', fn($tq) => $tq->whereIn('status', ['scheduled', 'rescheduled']))
+                    ->count(),
+                'technician_received' => TechnicianScheduled::whereIn('status', ['received', 'started', 'in_progress'])->count(),
+                'technician_started' => TechnicianScheduled::whereIn('status', ['in_progress', 'started'])->count(),
+                'completed' => TechnicianScheduled::where('status', 'completed')->count(),
+                'installation_pending' => TechnicianScheduled::where(function ($q) use ($today) {
+                    $q->where('status', 'installation_pending')
+                        ->orWhere(function ($overdue) use ($today) {
+                            $overdue->whereDate('scheduled_date', '<', $today)
+                                ->whereNotIn('status', ['completed', 'cancelled']);
+                        });
+                })->count(),
+            ];
+
+            // 10. Pagination
             $perPage = max(1, min((int) $request->input('per_page', 15), 100));
             $isAll = $request->boolean('all') || $request->input('per_page') === 'all';
 
@@ -825,7 +918,8 @@ class ScheduleController extends Controller
                     'success' => true,
                     'status' => 'success',
                     'message' => 'Technician scheduled items retrieved successfully.',
-                    'status_filter' => empty($statusInput) || $statusInput === 'all' ? 'scheduled_and_rescheduled' : $statusInput,
+                    'status_filter' => $tabInput !== '' ? $tabInput : (empty($statusInput) || $statusInput === 'all' ? 'scheduled_and_rescheduled' : $statusInput),
+                    'tab_counts' => $tabCounts,
                     'total_count' => $formattedData->count(),
                     'data' => $formattedData,
                 ], 200);
@@ -840,7 +934,8 @@ class ScheduleController extends Controller
                 'success' => true,
                 'status' => 'success',
                 'message' => 'Technician scheduled items retrieved successfully.',
-                'status_filter' => empty($statusInput) || $statusInput === 'all' ? 'scheduled_and_rescheduled' : $statusInput,
+                'status_filter' => $tabInput !== '' ? $tabInput : (empty($statusInput) || $statusInput === 'all' ? 'scheduled_and_rescheduled' : $statusInput),
+                'tab_counts' => $tabCounts,
                 'pagination' => [
                     'current_page' => $paginated->currentPage(),
                     'per_page' => $paginated->perPage(),
@@ -906,7 +1001,19 @@ class ScheduleController extends Controller
             'end_time' => $schedule->end_time,
             'taken_time_in_mins' => (int) ($schedule->taken_time_in_mins ?? 0),
             'scheduled_at' => $schedule->scheduled_at ? $schedule->scheduled_at->toIso8601String() : null,
+            'received_at' => $schedule->received_at ? $schedule->received_at->toIso8601String() : null,
+            'started_at' => $schedule->started_at ? $schedule->started_at->toIso8601String() : null,
+            'picked_at' => $item?->picked_at ? Carbon::parse($item->picked_at)->toIso8601String() : null,
+            'picker_id' => $item?->picked_by ?? $item?->assigned_to,
+            'picker_name' => $item?->picked_user_name ?: ($item?->assigned_user_name ?? null),
+            'picker_assigned_at' => $item?->assigned_at ? Carbon::parse($item->assigned_at)->toIso8601String() : null,
+            'created_by' => $schedule->created_by ? (int) $schedule->created_by : null,
+            'created_by_name' => $schedule->creator?->name ?? null,
+            'updated_by' => $schedule->updated_by ? (int) $schedule->updated_by : null,
             'status' => $schedule->status,
+            'pending_reason' => $schedule->pending_reason,
+            'pending_remarks' => $schedule->pending_remarks,
+            'last_completed_stage' => $schedule->last_completed_stage,
             'is_rescheduled' => $schedule->status === 'rescheduled' || $rescheduleCount > 0,
             'reschedule_count' => $rescheduleCount,
             'rescheduled_at' => $latestHistory?->created_at ? $latestHistory->created_at->toIso8601String() : null,
@@ -1139,7 +1246,14 @@ class ScheduleController extends Controller
                 $query->where('installation_level', $request->input('installation_level'));
             }
 
-            // 7. Completed Date Filter
+            // 7. Scheduled Date & Completed Date Filters
+            $scheduledDate = $request->input('scheduled_date');
+            if (!empty($scheduledDate)) {
+                $query->whereHas('technicianSchedule', function ($tq) use ($scheduledDate) {
+                    $tq->whereDate('scheduled_date', $scheduledDate);
+                });
+            }
+
             $date = $request->input('completed_date') ?? $request->input('date');
             if (!empty($date)) {
                 $query->where(function ($q) use ($date) {
@@ -1311,6 +1425,9 @@ class ScheduleController extends Controller
             'start_time' => $schedule?->start_time,
             'end_time' => $schedule?->end_time,
             'taken_time_in_mins' => (int) ($schedule?->taken_time_in_mins ?? 0),
+            'actual_duration_mins' => ($schedule?->started_at && $completedAt)
+                ? (int) Carbon::parse($schedule->started_at)->diffInMinutes(Carbon::parse($completedAt))
+                : (int) ($schedule?->taken_time_in_mins ?? 0),
             'customer' => [
                 'name' => $customerName,
                 'phone' => $customerPhone,

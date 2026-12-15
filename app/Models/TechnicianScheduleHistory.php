@@ -21,9 +21,11 @@ class TechnicianScheduleHistory extends Model
         'end_time',
         'taken_time_in_mins',
         'status',
+        'action',
         'notes',
         'reschedule_reason',
         'rescheduled_by',
+        'actor_name',
     ];
 
     protected $casts = [

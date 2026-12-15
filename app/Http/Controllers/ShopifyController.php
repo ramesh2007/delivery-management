@@ -222,6 +222,15 @@ class ShopifyController extends Controller
      */
     public function handleOrderWebhook(Request $request)
     {
+        if (strtolower((string) config('services.order_sync.mode', 'shopify')) === 'erp' && !$request->boolean('force')) {
+            return response()->json([
+                'success' => true,
+                'skipped' => true,
+                'order_sync_mode' => 'erp',
+                'message' => 'Skipped: ORDER_SYNC_MODE is set to erp.',
+            ], 200);
+        }
+
         $startTime = microtime(true);
 
         // 1. Extract payload from JSON body or raw request input

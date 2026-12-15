@@ -151,6 +151,13 @@ Route::prefix('admin')->group(function () {
     Route::match(['get', 'post'], '/technician-schedule/reschedule', [ScheduleTechnicianController::class, 'rescheduleSchedule']);
     Route::get('/technician-schedule/list', [ScheduleTechnicianController::class, 'listSchedules']);
     Route::get('/technician-schedule/history', [ScheduleTechnicianController::class, 'scheduleHistory']);
+    Route::any('/technician-schedule/receive', [ScheduleTechnicianController::class, 'receiveSchedule']);
+    Route::any('/technician-schedule/start', [ScheduleTechnicianController::class, 'startInstallation']);
+    Route::any('/technician-schedule/complete', [ScheduleTechnicianController::class, 'completeInstallation']);
+    Route::post('/technician-schedule/mark-pending', [ScheduleTechnicianController::class, 'markPending']);
+    Route::post('/technician-schedule/cancel', [ScheduleTechnicianController::class, 'cancelSchedule']);
+    Route::get('/installation-pending', [ScheduleTechnicianController::class, 'installationPending']);
+    Route::get('/installation-history/{order_item_id}', [ScheduleTechnicianController::class, 'installationHistory']);
 
 
     // Flagged Orders Management Endpoints
@@ -287,8 +294,7 @@ Route::prefix('mobile')->group(function () {
 
     Route::match(['get', 'post'], 'driver/partially-cancelled', [DeliveryManagementController::class, 'PartiallyCancelledOrder']);
     Route::match(['get', 'post'], 'orders/driver/partially-cancelled', [DeliveryManagementController::class, 'PartiallyCancelledOrder']);
-
-    Route::match(['get', 'post'], 'driver/delivery-slip-upload', [DeliveryManagementController::class, 'deliverySlipUpload']);
+    
 });
 
 
@@ -452,6 +458,14 @@ Route::get('/shopify/sync-logs', [ShopifyController::class, 'apiSyncLogs']);
 Route::get('/shopify/sync-logs/{id}', [ShopifyController::class, 'apiSyncLogDetail']);
 Route::post('/shopify/sync-logs/{id}/retry', [ShopifyController::class, 'retrySyncLog']);
 Route::delete('/shopify/sync-logs', [ShopifyController::class, 'clearSyncLogs']);
+
+// ERPNext Order Sync & Failover Switch (controlled by ORDER_SYNC_MODE=erp|shopify)
+Route::prefix('erp')->group(function () {
+    Route::get('/sync-mode', [\App\Http\Controllers\Api\ErpOrderController::class, 'syncMode']);
+    Route::post('/orders/sync', [\App\Http\Controllers\Api\ErpOrderController::class, 'syncOrder']);
+    Route::post('/orders/cancel', [\App\Http\Controllers\Api\ErpOrderController::class, 'cancelOrder']);
+    Route::post('/orders/pull', [\App\Http\Controllers\Api\ErpOrderController::class, 'pullOrders']);
+});
 
 Route::get('/demo/order-management/orders/{order}', [\App\Http\Controllers\Api\ResourceController::class, 'salesOrderDetail'])
     ->where('order', '.*');

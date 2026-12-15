@@ -2214,18 +2214,28 @@ class DeliveryManagementController extends Controller
             'notes' => $noteText,
         ]);
 
-        // 7. Sync fulfillment to Shopify in Shopify terms ('fulfilled' / 'delivered')
+        // 7. Sync fulfillment to ERP or Shopify depending on ORDER_SYNC_MODE
         \Illuminate\Support\Facades\DB::afterCommit(function () use ($order, $driverName, $targetOrderStatus, $actionName, $deliveryItems) {
             try {
                 $deliveredItemIds = $deliveryItems->pluck('id')->toArray();
-                app(\App\Services\ShopifyService::class)->syncOrderFulfillmentToShopify($order, [
-                    'status' => $targetOrderStatus,
-                    'delivered_by' => $driverName,
-                    'item_ids' => $deliveredItemIds,
-                    'action' => $actionName,
-                ]);
+                $erpSync = app(\App\Services\ErpOrderSyncService::class);
+                if ($erpSync->isErpMode()) {
+                    $erpSync->pushDeliveryStatusToErp($order, [
+                        'status' => $targetOrderStatus,
+                        'delivered_by' => $driverName,
+                        'item_ids' => $deliveredItemIds,
+                        'action' => $actionName,
+                    ]);
+                } else {
+                    app(\App\Services\ShopifyService::class)->syncOrderFulfillmentToShopify($order, [
+                        'status' => $targetOrderStatus,
+                        'delivered_by' => $driverName,
+                        'item_ids' => $deliveredItemIds,
+                        'action' => $actionName,
+                    ]);
+                }
             } catch (\Throwable $e) {
-                \Illuminate\Support\Facades\Log::warning("Shopify fulfillment sync after delivery failed for order {$order->id}: " . $e->getMessage());
+                \Illuminate\Support\Facades\Log::warning("Post-delivery sync failed for order {$order->id}: " . $e->getMessage());
             }
         });
 

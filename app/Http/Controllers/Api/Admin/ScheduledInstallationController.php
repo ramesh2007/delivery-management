@@ -286,30 +286,18 @@ class ScheduledInstallationController extends Controller
             ->where(function ($sub) {
                 $sub->whereHas('technicianSchedule', function ($tq) {
                     $tq->whereNotNull('technician_id')
-                       ->where(function ($sq) {
-                           $sq->whereNull('status')
-                              ->orWhereNotIn('status', ['cancelled', 'rejected']);
-                       });
+                       ->whereIn('status', ['scheduled', 'rescheduled']);
                 })->orWhereHas('technicianSchedules', function ($tq) {
                     $tq->whereNotNull('technician_id')
-                       ->where(function ($sq) {
-                           $sq->whereNull('status')
-                              ->orWhereNotIn('status', ['cancelled', 'rejected']);
-                       });
+                       ->whereIn('status', ['scheduled', 'rescheduled']);
                 })->orWhereHas('installation.technicianSchedule', function ($tq) {
                     $tq->whereNotNull('technician_id')
-                       ->where(function ($sq) {
-                           $sq->whereNull('status')
-                              ->orWhereNotIn('status', ['cancelled', 'rejected']);
-                       });
+                       ->whereIn('status', ['scheduled', 'rescheduled']);
                 })->orWhere(function ($oq) {
                     $oq->whereHas('order.technicianSchedules', function ($tq) {
                         $tq->whereNull('order_item_id')
                            ->whereNotNull('technician_id')
-                           ->where(function ($sq) {
-                               $sq->whereNull('status')
-                                  ->orWhereNotIn('status', ['cancelled', 'rejected']);
-                           });
+                           ->whereIn('status', ['scheduled', 'rescheduled']);
                     });
                 });
             });
@@ -366,17 +354,31 @@ class ScheduledInstallationController extends Controller
                 });
             }
 
-            // 4. Scheduled Date filter
+            // 3b. Picker filter
+            if ($request->filled('picker_id')) {
+                $pickerId = $request->input('picker_id');
+                $query->where(function ($q) use ($pickerId) {
+                    $q->where('picked_by', $pickerId)
+                      ->orWhere('assigned_to', $pickerId);
+                });
+            }
+
+            // 4. Scheduled Date filter (matches scheduled_date OR DATE(rescheduled_at))
             if ($request->filled('scheduled_date') || $request->filled('date')) {
                 $date = $request->input('scheduled_date') ?? $request->input('date');
-                $query->where(function ($q) use ($date) {
-                    $q->whereHas('technicianSchedule', function ($tq) use ($date) {
-                        $tq->whereDate('scheduled_date', $date);
-                    })->orWhereHas('technicianSchedules', function ($tq) use ($date) {
-                        $tq->whereDate('scheduled_date', $date);
-                    })->orWhereHas('installation.technicianSchedule', function ($tq) use ($date) {
-                        $tq->whereDate('scheduled_date', $date);
+                $matchDate = function ($tq) use ($date) {
+                    $tq->where(function ($dq) use ($date) {
+                        $dq->whereDate('scheduled_date', $date)
+                           ->orWhereDate('rescheduled_at', $date)
+                           ->orWhereHas('histories', function ($hq) use ($date) {
+                               $hq->whereDate('created_at', $date);
+                           });
                     });
+                };
+                $query->where(function ($q) use ($matchDate) {
+                    $q->whereHas('technicianSchedule', $matchDate)
+                      ->orWhereHas('technicianSchedules', $matchDate)
+                      ->orWhereHas('installation.technicianSchedule', $matchDate);
                 });
             }
 
@@ -422,7 +424,14 @@ class ScheduledInstallationController extends Controller
                     'flag_reason' => $item->flag_reason,
                     'picked_by' => $item->picked_by ? (int) $item->picked_by : null,
                     'picked_user_name' => $item->picked_user_name ?: ($item->pickedUser?->name ?? null),
+                    'picker_name' => $item->picked_user_name ?: ($item->pickedUser?->name ?? $item->assigned_user_name),
+                    'picker_assigned_at' => $item->assigned_at ? $item->assigned_at->toIso8601String() : null,
                     'picked_at' => $item->picked_at ? $item->picked_at->toIso8601String() : null,
+                    'technician_id' => $schedule?->technician_id ? (int) $schedule->technician_id : null,
+                    'technician_name' => $schedule ? ($schedule->technician_name ?: ($technician?->name ?? 'Unassigned')) : null,
+                    'scheduled_date' => $scheduledDateStr,
+                    'start_time' => $schedule?->start_time,
+                    'end_time' => $schedule?->end_time,
                     'customer' => [
                         'name' => $order?->customer_name ?? $schedule?->customer_name ?? 'N/A',
                         'phone' => $order?->customer_phone ?? $schedule?->customer_phone ?? 'N/A',

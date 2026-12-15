@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\InstallationImage;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\OrderInstallation;
@@ -16,6 +17,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
 use Throwable;
 
@@ -499,69 +501,35 @@ class ScheduleTechnicianController extends Controller
                     ], 404);
                 }
             } else {
-                // Preserve existing create endpoint behavior:
-                // reuse the current schedule for this installation/item.
+                // Only reuse an active schedule for this installation/item (ignore cancelled/completed)
                 $existingSchedule = TechnicianScheduled::where(
                     'order_installation_id',
                     $orderInstallation->id
-                )->latest('id')->first();
+                )
+                    ->whereNotIn('status', ['cancelled', 'completed'])
+                    ->latest('id')
+                    ->first();
 
                 if (!$existingSchedule) {
                     $existingSchedule = TechnicianScheduled::where(
                         'order_item_id',
                         $orderItem->id
-                    )->latest('id')->first();
+                    )
+                        ->whereNotIn('status', ['cancelled', 'completed'])
+                        ->latest('id')
+                        ->first();
                 }
             }
 
             /*
             |--------------------------------------------------------------------------
-            | 7. Check technician availability
+            | 7. Availability flag
             |--------------------------------------------------------------------------
             */
             $force = filter_var(
                 $payload['force'] ?? false,
                 FILTER_VALIDATE_BOOLEAN
             );
-
-            if (!$force) {
-                $conflictQuery = TechnicianScheduled::where(
-                    'technician_id',
-                    $technicianId
-                )
-                    ->whereDate('scheduled_date', $parsedDate)
-                    ->whereNotIn('status', ['cancelled', 'rejected'])
-                    ->where(function ($query) use ($timeRange) {
-                        $query->where(function ($subQuery) use ($timeRange) {
-                            $subQuery
-                                ->where('start_time', '<', $timeRange['end_str'])
-                                ->where('end_time', '>', $timeRange['start_str']);
-                        })->orWhere(
-                            'start_time',
-                            $timeRange['start_str']
-                        );
-                    });
-
-                if ($existingSchedule) {
-                    $conflictQuery->where(
-                        'id',
-                        '!=',
-                        $existingSchedule->id
-                    );
-                }
-
-                $conflict = $conflictQuery->first();
-
-                if ($conflict) {
-                    return response()->json([
-                        'success' => false,
-                        'status' => 'engaged',
-                        'response' => 'not available',
-                        'message' => "Technician is engaged with schedule #{$conflict->id}.",
-                        'conflict' => $conflict,
-                    ], 409);
-                }
-            }
 
             /*
             |--------------------------------------------------------------------------
@@ -590,10 +558,11 @@ class ScheduleTechnicianController extends Controller
 
             $isRescheduled = (bool) $existingSchedule;
             $historyRecord = null;
+            $conflictResult = null;
 
             /*
             |--------------------------------------------------------------------------
-            | 9. Save history and current schedule atomically
+            | 9. Save history and current schedule atomically with lock checks
             |--------------------------------------------------------------------------
             */
             $schedule = DB::transaction(function () use (
@@ -613,8 +582,46 @@ class ScheduleTechnicianController extends Controller
                 $customerPhone,
                 $payload,
                 $existingSchedule,
-                &$historyRecord
+                $force,
+                &$historyRecord,
+                &$conflictResult
             ) {
+                if (!$force) {
+                    $conflictQuery = TechnicianScheduled::where('technician_id', $technicianId)
+                        ->whereDate('scheduled_date', $parsedDate)
+                        ->whereNotIn('status', ['cancelled', 'rejected', 'completed'])
+                        ->where(function ($query) use ($timeRange) {
+                            $query->where(function ($subQuery) use ($timeRange) {
+                                $subQuery
+                                    ->where('start_time', '<', $timeRange['end_str'])
+                                    ->where('end_time', '>', $timeRange['start_str']);
+                            })->orWhere('start_time', $timeRange['start_str']);
+                        })
+                        ->lockForUpdate();
+
+                    if ($existingSchedule) {
+                        $conflictQuery->where('id', '!=', $existingSchedule->id);
+                    }
+
+                    $conflict = $conflictQuery->first();
+                    if ($conflict) {
+                        $conflictResult = $conflict;
+                        return null;
+                    }
+                }
+
+                // Enforce only 1 active schedule per order_item_id when creating new
+                if (!$existingSchedule) {
+                    $duplicateActive = TechnicianScheduled::where('order_item_id', $orderItem->id)
+                        ->whereNotIn('status', ['cancelled', 'completed'])
+                        ->lockForUpdate()
+                        ->first();
+
+                    if ($duplicateActive) {
+                        $existingSchedule = $duplicateActive;
+                    }
+                }
+
                 $currentUserId = Auth::id()
                     ?? ($payload['user_id'] ?? null);
 
@@ -639,9 +646,11 @@ class ScheduleTechnicianController extends Controller
                         'end_time' => $existingSchedule->end_time,
                         'taken_time_in_mins' => $existingSchedule->taken_time_in_mins,
                         'status' => $existingSchedule->status,
+                        'action' => 'rescheduled',
                         'notes' => $existingSchedule->notes,
                         'reschedule_reason' => $reason,
                         'rescheduled_by' => $currentUserId,
+                        'actor_name' => $currentUserName,
                     ]);
 
                     $newStatus = $payload['status'] ?? 'rescheduled';
@@ -654,7 +663,9 @@ class ScheduleTechnicianController extends Controller
                         'end_time' => $timeRange['end_str'],
                         'taken_time_in_mins' => $timeRange['duration_mins'],
                         'scheduled_at' => $timeRange['start_dt'],
+                        'rescheduled_at' => now(),
                         'status' => $newStatus,
+                        'updated_by' => $currentUserId,
                     ];
 
                     if (array_key_exists('zone', $payload)) {
@@ -705,8 +716,6 @@ class ScheduleTechnicianController extends Controller
                     $orderInstallation->update($installationStatus);
 
                     $orderItem->update([
-                        'assigned_to' => $technicianId,
-                        'assigned_user_name' => $technicianName,
                         'status' => 'scheduled',
                     ]);
 
@@ -761,6 +770,8 @@ class ScheduleTechnicianController extends Controller
                     'status' => $payload['status'] ?? 'scheduled',
                     'notes' => $payload['notes'] ?? null,
                     'images' => $payload['images'] ?? null,
+                    'created_by' => $currentUserId,
+                    'updated_by' => $currentUserId,
                 ]);
 
                 // Initial snapshot: store the first scheduled date and time.
@@ -773,9 +784,11 @@ class ScheduleTechnicianController extends Controller
                     'end_time' => $record->end_time,
                     'taken_time_in_mins' => $record->taken_time_in_mins,
                     'status' => $record->status,
+                    'action' => 'scheduled',
                     'notes' => $record->notes,
                     'reschedule_reason' => null,
                     'rescheduled_by' => $currentUserId,
+                    'actor_name' => $currentUserName,
                 ]);
 
                 $installationStatus = [
@@ -819,6 +832,16 @@ class ScheduleTechnicianController extends Controller
 
                 return $record;
             });
+
+            if ($conflictResult) {
+                return response()->json([
+                    'success' => false,
+                    'status' => 'engaged',
+                    'response' => 'not available',
+                    'message' => "Technician is engaged with schedule #{$conflictResult->id}.",
+                    'conflict' => $conflictResult,
+                ], 409);
+            }
 
             return response()->json([
                 'success' => true,
@@ -1206,5 +1229,590 @@ class ScheduleTechnicianController extends Controller
             'end_str' => $endDt->format('H:i:s'),
             'duration_mins' => $duration,
         ];
+    }
+
+    /**
+     * Technician Receive Item
+     * POST /api/admin/technician-schedule/receive
+     */
+    public function receiveSchedule(Request $request): JsonResponse
+    {
+        if ($request->isMethod('get')) {
+            return $this->listSchedulesByStage($request, ['received'], 'Received schedules');
+        }
+
+        return $this->transitionScheduleStage($request, 'received', function (TechnicianScheduled $schedule, Request $request) {
+            $techId = $request->input('technician_id');
+            $update = [
+                'status' => 'received',
+                'received_at' => now(),
+                'updated_by' => Auth::id() ?? ($request->input('updated_by') ?? $techId),
+            ];
+            if (!empty($techId)) {
+                $tech = User::find($techId);
+                $update['technician_id'] = $techId;
+                if ($tech) {
+                    $update['technician_name'] = $tech->name;
+                }
+            }
+            if ($request->filled('notes')) {
+                $update['notes'] = $request->input('notes');
+            }
+            $schedule->update($update);
+        });
+    }
+
+    /**
+     * Start Installation
+     * POST /api/admin/technician-schedule/start
+     */
+    public function startInstallation(Request $request): JsonResponse
+    {
+        if ($request->isMethod('get')) {
+            return $this->listSchedulesByStage($request, ['in_progress', 'started'], 'Technician started installations');
+        }
+
+        return $this->transitionScheduleStage($request, 'in_progress', function (TechnicianScheduled $schedule, Request $request) {
+
+            $techId = $request->input('technician_id');
+
+            $update = [
+                'status' => 'in_progress',
+                'started_at' => now(),
+                'updated_by' => Auth::id() ?? ($request->input('updated_by') ?? $techId),
+            ];
+
+            if (!empty($techId)) {
+                $tech = User::find($techId);
+
+                $update['technician_id'] = $techId;
+
+                if ($tech) {
+                    $update['technician_name'] = $tech->name;
+                }
+            }
+
+            if ($request->filled('notes')) {
+                $update['notes'] = $request->input('notes');
+            }
+
+            $schedule->update($update);
+        });
+    }
+
+    /**
+     * Complete Installation (Admin / Operations)
+     * POST /api/admin/technician-schedule/complete
+     */
+    public function completeInstallation(Request $request): JsonResponse
+    {
+        if ($request->isMethod('get')) {
+            return $this->listSchedulesByStage($request, ['completed'], 'Completed installations');
+        }
+
+        return $this->transitionScheduleStage($request, 'completed', function (TechnicianScheduled $schedule, Request $request) {
+            $now = now();
+            $images = $request->input('images', []);
+            if (!is_array($images)) {
+                $images = array_filter([$images]);
+            }
+
+            $existingImages = is_array($schedule->images) ? $schedule->images : [];
+            $mergedImages = array_values(array_unique(array_filter(array_merge($existingImages, $images))));
+
+            $schedule->update([
+                'status' => 'completed',
+                'completed_at' => $now,
+                'notes' => $request->input('notes') ?? $schedule->notes,
+                'images' => !empty($mergedImages) ? $mergedImages : $schedule->images,
+                'updated_by' => Auth::id() ?? $request->input('updated_by'),
+            ]);
+
+            if (!empty($images) && Schema::hasTable('installation_images')) {
+                foreach ($images as $imgUrl) {
+                    if (empty($imgUrl)) {
+                        continue;
+                    }
+                    InstallationImage::create([
+                        'order_id' => $schedule->order_id,
+                        'order_number' => $schedule->order_number,
+                        'order_item_id' => $schedule->order_item_id,
+                        'order_installation_id' => $schedule->order_installation_id,
+                        'after_install_image' => (string) $imgUrl,
+                        'notes' => $request->input('notes'),
+                    ]);
+                }
+            }
+
+            if ($schedule->order_installation_id) {
+                $instUpdate = ['completed_at' => $now];
+                if (Schema::hasColumn('order_installations', 'status')) {
+                    $instUpdate['status'] = 'completed';
+                }
+                if ($request->filled('notes') && Schema::hasColumn('order_installations', 'notes')) {
+                    $instUpdate['notes'] = $request->input('notes');
+                }
+                if (!empty($mergedImages) && Schema::hasColumn('order_installations', 'images')) {
+                    $instUpdate['images'] = $mergedImages;
+                }
+                OrderInstallation::where('id', $schedule->order_installation_id)->update($instUpdate);
+            }
+
+            if ($schedule->order_item_id) {
+                OrderItem::where('id', $schedule->order_item_id)->update([
+                    'status' => 'completed',
+                ]);
+            }
+        });
+    }
+
+    /**
+     * Mark Installation Pending (Exception Handling)
+     * POST /api/admin/technician-schedule/mark-pending
+     */
+    public function markPending(Request $request): JsonResponse
+    {
+        $validator = Validator::make($request->all(), [
+            'pending_reason' => 'required|string|max:255',
+            'pending_remarks' => 'nullable|string',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'status' => 'error',
+                'message' => 'Validation failed.',
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        return $this->transitionScheduleStage($request, 'installation_pending', function (TechnicianScheduled $schedule, Request $request) {
+            $lastStage = $schedule->status !== 'installation_pending'
+                ? $schedule->status
+                : ($schedule->last_completed_stage ?: 'scheduled');
+
+            $schedule->update([
+                'last_completed_stage' => $lastStage,
+                'status' => 'installation_pending',
+                'pending_reason' => $request->input('pending_reason'),
+                'pending_remarks' => $request->input('pending_remarks'),
+                'updated_by' => Auth::id() ?? $request->input('updated_by'),
+            ]);
+        });
+    }
+
+    /**
+     * Cancel / Unschedule Technician Schedule
+     * POST /api/admin/technician-schedule/cancel
+     */
+    public function cancelSchedule(Request $request): JsonResponse
+    {
+        return $this->transitionScheduleStage($request, 'cancelled', function (TechnicianScheduled $schedule, Request $request) {
+            $schedule->update([
+                'status' => 'cancelled',
+                'notes' => $request->input('notes') ?? $schedule->notes,
+                'updated_by' => Auth::id() ?? $request->input('updated_by'),
+            ]);
+
+            if ($schedule->order_installation_id) {
+                $instUpdate = ['is_scheduled_assigned' => false];
+                if (Schema::hasColumn('order_installations', 'status')) {
+                    $instUpdate['status'] = 'cancelled';
+                }
+                OrderInstallation::where('id', $schedule->order_installation_id)->update($instUpdate);
+            }
+        });
+    }
+
+    /**
+     * Installation Pending Listing
+     * GET /api/admin/installation-pending
+     */
+    public function installationPending(Request $request): JsonResponse
+    {
+        try {
+            $perPage = max(1, min((int) ($request->input('per_page') ?? $request->query('per_page', 15)), 100));
+            $today = Carbon::today()->toDateString();
+
+            $query = TechnicianScheduled::with([
+                'order:id,order_number,customer_name,customer_phone,delivery_address,status,total_amount,notes,created_at',
+                'orderItem:id,order_id,line_item_id,product_id,product_name,product_code,barcode,image,quantity,unit_price,status,is_installable,assigned_to,assigned_user_name,picked_by,picked_user_name,picked_at',
+                'installation:id,order_item_id,installation_type,installation_level,is_scheduled_assigned,status,created_at',
+                'technician:id,name,email,phone,status',
+            ])->where(function ($q) use ($today) {
+                $q->where('status', 'installation_pending')
+                    ->orWhere(function ($overdue) use ($today) {
+                        $overdue->whereDate('scheduled_date', '<', $today)
+                            ->whereNotIn('status', ['completed', 'cancelled']);
+                    });
+            });
+
+            if ($request->filled('technician_id')) {
+                $query->where('technician_id', $request->input('technician_id'));
+            }
+
+            $date = $request->input('scheduled_date') ?? $request->input('date');
+            if (!empty($date)) {
+                $query->whereDate('scheduled_date', $date);
+            }
+
+            $search = trim((string) ($request->input('search') ?? $request->input('q') ?? ''));
+            if ($search !== '') {
+                $cleanSearch = ltrim($search, '#');
+                $query->where(function ($q) use ($search, $cleanSearch) {
+                    $q->where('order_number', 'like', "%{$search}%")
+                        ->orWhere('order_number', 'like', "%{$cleanSearch}%")
+                        ->orWhere('customer_name', 'like', "%{$search}%")
+                        ->orWhere('customer_phone', 'like', "%{$search}%")
+                        ->orWhere('technician_name', 'like', "%{$search}%")
+                        ->orWhere('pending_reason', 'like', "%{$search}%")
+                        ->orWhereHas('orderItem', function ($iq) use ($search) {
+                            $iq->where('product_name', 'like', "%{$search}%")
+                                ->orWhere('product_code', 'like', "%{$search}%")
+                                ->orWhere('barcode', 'like', "%{$search}%");
+                        });
+                });
+            }
+
+            $paginator = $query->orderBy('scheduled_date', 'asc')->orderBy('id', 'desc')->paginate($perPage);
+
+            return response()->json([
+                'success' => true,
+                'status' => 'success',
+                'message' => 'Installation pending items retrieved successfully.',
+                'pagination' => [
+                    'current_page' => $paginator->currentPage(),
+                    'per_page' => $paginator->perPage(),
+                    'total' => $paginator->total(),
+                    'last_page' => $paginator->lastPage(),
+                    'from' => $paginator->firstItem(),
+                    'to' => $paginator->lastItem(),
+                    'has_more_pages' => $paginator->hasMorePages(),
+                ],
+                'data' => $paginator->items(),
+            ], 200);
+        } catch (Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'status' => 'error',
+                'message' => 'Failed to fetch installation pending items: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    /**
+     * Installation Status History
+     * GET /api/admin/installation-history/{order_item_id}
+     */
+    public function installationHistory(Request $request, $orderItemId): JsonResponse
+    {
+        try {
+            $orderItem = OrderItem::with(['order:id,order_number', 'installation'])->find($orderItemId);
+            if (!$orderItem) {
+                $orderItem = OrderItem::with(['order:id,order_number', 'installation'])
+                    ->where('line_item_id', (string) $orderItemId)
+                    ->first();
+            }
+
+            if (!$orderItem) {
+                return response()->json([
+                    'success' => false,
+                    'status' => 'error',
+                    'message' => "Order item '{$orderItemId}' not found.",
+                ], 404);
+            }
+
+            $timeline = collect();
+
+            // 1. OrderStatusLog entries for this item
+            if (class_exists(OrderStatusLog::class) && Schema::hasTable('order_status_logs')) {
+                $logs = OrderStatusLog::where('order_item_id', $orderItem->id)
+                    ->orderBy('created_at', 'asc')
+                    ->get();
+
+                foreach ($logs as $log) {
+                    $stage = match ($log->action) {
+                        'schedule_assigned' => 'schedule_enabled',
+                        'technician_scheduled' => 'scheduled',
+                        'technician_rescheduled' => 'rescheduled',
+                        'picker_assigned' => 'picker_assigned',
+                        default => $log->new_status ?: $log->action,
+                    };
+
+                    $timeline->push([
+                        'source' => 'order_status_logs',
+                        'stage' => $stage,
+                        'action' => $log->action,
+                        'actor_name' => $log->user_name ?? 'System',
+                        'timestamp' => $log->created_at?->toIso8601String(),
+                        'reason' => null,
+                        'notes' => $log->notes,
+                    ]);
+                }
+            }
+
+            // 2. TechnicianScheduleHistory entries
+            $scheduleIds = TechnicianScheduled::where('order_item_id', $orderItem->id)->pluck('id');
+            if ($scheduleIds->isNotEmpty()) {
+                $histories = TechnicianScheduleHistory::with('rescheduledByUser:id,name')
+                    ->whereIn('technician_scheduled_id', $scheduleIds)
+                    ->orderBy('created_at', 'asc')
+                    ->get();
+
+                foreach ($histories as $h) {
+                    $timeline->push([
+                        'source' => 'technician_scheduled_history',
+                        'stage' => $h->action ?: $h->status,
+                        'action' => $h->action ?: $h->status,
+                        'actor_name' => $h->actor_name ?? $h->rescheduledByUser?->name ?? 'System',
+                        'timestamp' => $h->created_at?->toIso8601String(),
+                        'reason' => $h->reschedule_reason,
+                        'notes' => $h->notes,
+                        'technician_id' => $h->technician_id,
+                        'technician_name' => $h->technician_name,
+                        'scheduled_date' => $h->scheduled_date?->toDateString(),
+                        'start_time' => $h->start_time,
+                        'end_time' => $h->end_time,
+                    ]);
+                }
+            }
+
+            // 3. Include picked_at if not already in logs
+            if (!empty($orderItem->picked_at)) {
+                $hasPicked = $timeline->contains(fn ($entry) => ($entry['stage'] ?? '') === 'picked');
+                if (!$hasPicked) {
+                    $timeline->push([
+                        'source' => 'order_items',
+                        'stage' => 'picked',
+                        'action' => 'picked',
+                        'actor_name' => $orderItem->picked_user_name ?? 'Warehouse Picker',
+                        'timestamp' => Carbon::parse($orderItem->picked_at)->toIso8601String(),
+                        'reason' => null,
+                        'notes' => 'Item picked in main warehouse',
+                    ]);
+                }
+            }
+
+            $sorted = $timeline->sortBy('timestamp')->values()->all();
+
+            return response()->json([
+                'success' => true,
+                'status' => 'success',
+                'order_item_id' => $orderItem->id,
+                'order_number' => $orderItem->order?->order_number,
+                'count' => count($sorted),
+                'data' => $sorted,
+            ], 200);
+        } catch (Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'status' => 'error',
+                'message' => 'Failed to fetch installation history: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    /**
+     * Shared helper to transition a technician_scheduled record and log both history and audit entries.
+     */
+    private function transitionScheduleStage(Request $request, string $targetStage, callable $mutator): JsonResponse
+    {
+        try {
+            $scheduleId = $request->input('schedule_id');
+            $orderItemId = $request->input('order_item_id');
+
+            $schedule = null;
+            if (!empty($scheduleId)) {
+                $schedule = TechnicianScheduled::find($scheduleId);
+            }
+            if (!$schedule && !empty($orderItemId)) {
+                $schedule = TechnicianScheduled::where('order_item_id', $orderItemId)
+                    ->whereNotIn('status', ['cancelled'])
+                    ->latest('id')
+                    ->first();
+            }
+
+            if (!$schedule) {
+                return response()->json([
+                    'success' => false,
+                    'status' => 'error',
+                    'message' => 'Technician schedule not found.',
+                ], 404);
+            }
+
+            $actorId = Auth::id() ?? ($request->input('updated_by') ?? $request->input('technician_id'));
+            $actorUser = $actorId ? User::find($actorId) : null;
+            $actorName = Auth::user()?->name ?? $actorUser?->name ?? 'Admin';
+
+            $updatedSchedule = DB::transaction(function () use ($schedule, $request, $targetStage, $mutator, $actorId, $actorName) {
+                $previousStatus = $schedule->status;
+                $mutator($schedule, $request);
+                $schedule->refresh();
+
+                $historyData = [
+                    'technician_scheduled_id' => $schedule->id,
+                    'technician_id' => $schedule->technician_id,
+                    'technician_name' => $schedule->technician_name,
+                    'scheduled_date' => $schedule->scheduled_date,
+                    'start_time' => $schedule->start_time,
+                    'end_time' => $schedule->end_time,
+                    'taken_time_in_mins' => $schedule->taken_time_in_mins,
+                    'status' => $schedule->status,
+                    'notes' => $request->input('notes') ?? $request->input('pending_remarks') ?? $schedule->notes,
+                    'reschedule_reason' => $request->input('pending_reason') ?? $request->input('reason'),
+                    'rescheduled_by' => $actorId,
+                ];
+                if (Schema::hasColumn('technician_scheduled_history', 'action')) {
+                    $historyData['action'] = $targetStage;
+                }
+                if (Schema::hasColumn('technician_scheduled_history', 'actor_name')) {
+                    $historyData['actor_name'] = $actorName;
+                }
+                TechnicianScheduleHistory::create($historyData);
+
+                if (class_exists(OrderStatusLog::class)) {
+                    OrderStatusLog::create([
+                        'order_id' => $schedule->order_id,
+                        'order_item_id' => $schedule->order_item_id,
+                        'user_id' => $actorId ?? $schedule->technician_id,
+                        'user_name' => $actorName,
+                        'action' => $targetStage,
+                        'old_status' => $previousStatus,
+                        'new_status' => $schedule->status,
+                        'notes' => $request->input('notes')
+                            ?? $request->input('pending_remarks')
+                            ?? $request->input('pending_reason')
+                            ?? "Schedule transitioned from {$previousStatus} to {$targetStage}",
+                    ]);
+                }
+
+                return $schedule;
+            });
+
+            return response()->json([
+                'success' => true,
+                'status' => 'success',
+                'message' => "Schedule updated to {$targetStage} successfully.",
+                'data' => $updatedSchedule->fresh(['order', 'orderItem', 'installation', 'technician:id,name,email,phone']),
+            ], 200);
+        } catch (Throwable $e) {
+            Log::error("Error in ScheduleTechnicianController stage transition ({$targetStage}): " . $e->getMessage());
+
+            return response()->json([
+                'success' => false,
+                'status' => 'error',
+                'message' => 'Failed to update schedule: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    /**
+     * Shared helper to list all schedules for a given stage across all technicians and dates,
+     * with optional filters (technician_id, schedule_id, order_item_id, scheduled_date, search).
+     */
+    private function listSchedulesByStage(Request $request, array $statuses, string $label): JsonResponse
+    {
+        try {
+            $perPage = max(1, min((int) ($request->input('per_page') ?? $request->query('per_page', 15)), 100));
+            $isAll = $request->boolean('all') || $request->input('per_page') === 'all';
+
+            $query = TechnicianScheduled::with([
+                'order:id,order_number,customer_name,customer_phone,delivery_address,status,total_amount,notes,created_at',
+                'orderItem:id,order_id,line_item_id,product_id,product_name,product_code,barcode,image,quantity,unit_price,status,is_installable,assigned_to,assigned_user_name,picked_by,picked_user_name,picked_at',
+                'installation:id,order_item_id,installation_type,installation_level,is_scheduled_assigned,status,created_at',
+                'technician:id,name,email,phone,status',
+            ])->whereIn('status', $statuses);
+
+            if ($request->filled('schedule_id') || $request->filled('id')) {
+                $query->where('id', $request->input('schedule_id') ?? $request->input('id'));
+            }
+            if ($request->filled('order_item_id')) {
+                $query->where('order_item_id', $request->input('order_item_id'));
+            }
+            if ($request->filled('order_id')) {
+                $query->where('order_id', $request->input('order_id'));
+            }
+            if ($request->filled('order_number')) {
+                $orderNum = trim((string) $request->input('order_number'));
+                $cleanNum = ltrim($orderNum, '#');
+                $query->where(function ($q) use ($orderNum, $cleanNum) {
+                    $q->where('order_number', $orderNum)
+                        ->orWhere('order_number', $cleanNum)
+                        ->orWhere('order_number', '#' . $cleanNum);
+                });
+            }
+            if ($request->filled('technician_id')) {
+                $query->where('technician_id', $request->input('technician_id'));
+            }
+            $date = $request->input('scheduled_date') ?? $request->input('date');
+            if (!empty($date)) {
+                $query->whereDate('scheduled_date', $date);
+            }
+
+            $search = trim((string) ($request->input('search') ?? $request->input('q') ?? ''));
+            if ($search !== '') {
+                $cleanSearch = ltrim($search, '#');
+                $query->where(function ($q) use ($search, $cleanSearch) {
+                    $q->where('order_number', 'like', "%{$search}%")
+                        ->orWhere('order_number', 'like', "%{$cleanSearch}%")
+                        ->orWhere('customer_name', 'like', "%{$search}%")
+                        ->orWhere('customer_phone', 'like', "%{$search}%")
+                        ->orWhere('technician_name', 'like', "%{$search}%")
+                        ->orWhereHas('orderItem', function ($iq) use ($search) {
+                            $iq->where('product_name', 'like', "%{$search}%")
+                                ->orWhere('product_code', 'like', "%{$search}%")
+                                ->orWhere('barcode', 'like', "%{$search}%");
+                        });
+                });
+            }
+
+            $query->orderBy('updated_at', 'desc')->orderBy('id', 'desc');
+
+            $addStatusLabel = function (TechnicianScheduled $row) {
+                $row->setAttribute('status_label', match ($row->status) {
+                    'in_progress', 'started' => 'Technician Start',
+                    'completed' => 'Completed',
+                    'received' => 'Received',
+                    default => ucfirst(str_replace('_', ' ', (string) $row->status)),
+                });
+                return $row;
+            };
+
+            if ($isAll) {
+                $items = $query->get()->map($addStatusLabel);
+                return response()->json([
+                    'success' => true,
+                    'status' => 'success',
+                    'message' => "{$label} retrieved successfully.",
+                    'total' => $items->count(),
+                    'data' => $items,
+                ], 200);
+            }
+
+            $paginator = $query->paginate($perPage);
+            $items = collect($paginator->items())->map($addStatusLabel)->values();
+
+            return response()->json([
+                'success' => true,
+                'status' => 'success',
+                'message' => "{$label} retrieved successfully.",
+                'pagination' => [
+                    'current_page' => $paginator->currentPage(),
+                    'per_page' => $paginator->perPage(),
+                    'total' => $paginator->total(),
+                    'last_page' => $paginator->lastPage(),
+                    'from' => $paginator->firstItem(),
+                    'to' => $paginator->lastItem(),
+                    'has_more_pages' => $paginator->hasMorePages(),
+                ],
+                'data' => $items,
+            ], 200);
+        } catch (Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'status' => 'error',
+                'message' => "Failed to retrieve {$label}: " . $e->getMessage(),
+            ], 500);
+        }
     }
 }

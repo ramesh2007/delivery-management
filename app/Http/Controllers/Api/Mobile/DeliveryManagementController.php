@@ -130,15 +130,47 @@ class DeliveryManagementController extends Controller
                 $query->where('order_status', $orderStatus);
             }
 
-            // Optional search filter
+            // Optional search filter (supports partial order numbers like "1", "12", "120", "1209")
             $search = $request->input('search')
                 ?? $request->query('search');
 
-            if (!empty($search)) {
-                $query->where(function ($q) use ($search) {
-                    $q->where('order_number', 'like', "%{$search}%")
-                        ->orWhere('driver_name', 'like', "%{$search}%")
-                        ->orWhere('zone', 'like', "%{$search}%");
+            if ($search !== null && trim((string) $search) !== '') {
+                $rawSearch = trim((string) $search);
+                $cleanSearch = trim(ltrim($rawSearch, '#'));
+
+                $escapedRaw = addcslashes($rawSearch, '%_\\');
+                $escapedClean = addcslashes($cleanSearch, '%_\\');
+
+                $query->where(function ($q) use ($escapedRaw, $escapedClean) {
+                    $q->where('order_number', 'like', "%{$escapedRaw}%");
+
+                    if ($escapedClean !== '' && $escapedClean !== $escapedRaw) {
+                        $q->orWhere('order_number', 'like', "%{$escapedClean}%");
+                    }
+
+                    $q->orWhere('driver_name', 'like', "%{$escapedRaw}%")
+                        ->orWhere('zone', 'like', "%{$escapedRaw}%")
+                        ->orWhereHas('order', function ($oq) use ($escapedRaw, $escapedClean) {
+                            $oq->where('order_number', 'like', "%{$escapedRaw}%");
+
+                            if ($escapedClean !== '' && $escapedClean !== $escapedRaw) {
+                                $oq->orWhere('order_number', 'like', "%{$escapedClean}%");
+                            }
+
+                            $oq->orWhere('customer_name', 'like', "%{$escapedRaw}%")
+                                ->orWhere('customer_phone', 'like', "%{$escapedRaw}%")
+                                ->orWhereHas('items', function ($iq) use ($escapedRaw, $escapedClean) {
+                                    $iq->where('product_name', 'like', "%{$escapedRaw}%")
+                                        ->orWhere('product_code', 'like', "%{$escapedRaw}%")
+                                        ->orWhere('barcode', 'like', "%{$escapedRaw}%");
+
+                                    if ($escapedClean !== '' && $escapedClean !== $escapedRaw) {
+                                        $iq->orWhere('product_name', 'like', "%{$escapedClean}%")
+                                            ->orWhere('product_code', 'like', "%{$escapedClean}%")
+                                            ->orWhere('barcode', 'like', "%{$escapedClean}%");
+                                    }
+                                });
+                        });
                 });
             }
 
@@ -223,8 +255,8 @@ class DeliveryManagementController extends Controller
                     ? (float) $assignment->collected_amount
                     : (
                         $order && $order->payment
-                            ? (float) $order->payment->paid_amount
-                            : (float) ($order?->collected_amount ?? 0)
+                        ? (float) $order->payment->paid_amount
+                        : (float) ($order?->collected_amount ?? 0)
                     );
 
                 $outstandingAmount = $order && $order->payment
@@ -238,6 +270,7 @@ class DeliveryManagementController extends Controller
                     ?? $order?->is_bag_verified
                     ?? false
                 );
+
                 return [
                     'order_number' => $assignment->order_number,
 
@@ -1147,9 +1180,13 @@ class DeliveryManagementController extends Controller
     public function getFlaggedOrders(Request $request, $driver_user_id = null): JsonResponse
     {
         try {
+            $rawJson = json_decode($request->getContent(), true) ?? [];
+
             $driverId = $driver_user_id
                 ?? $request->input('driver_user_id')
+                ?? ($rawJson['driver_user_id'] ?? null)
                 ?? $request->input('assigned_driver_user_id')
+                ?? ($rawJson['assigned_driver_user_id'] ?? null)
                 ?? $request->query('driver_user_id')
                 ?? $request->query('assigned_driver_user_id');
 
@@ -1174,6 +1211,36 @@ class DeliveryManagementController extends Controller
                     ], 404);
                 }
                 $query->where('assigned_driver_user_id', $driverId);
+            }
+
+            // Optional search by order_number (supports partial searches like "1", "12", "120", "1209")
+            $search = trim((string) (
+                $request->input('search')
+                ?? ($rawJson['search'] ?? null)
+                ?? $request->query('search', '')
+            ));
+
+            if ($search !== '') {
+                $cleanSearch = trim(ltrim($search, '#'));
+
+                $escapedRaw = addcslashes($search, '%_\\');
+                $escapedClean = addcslashes($cleanSearch, '%_\\');
+
+                $query->where(function ($q) use ($escapedRaw, $escapedClean) {
+                    $q->where('order_number', 'like', "%{$escapedRaw}%");
+
+                    if ($escapedClean !== '' && $escapedClean !== $escapedRaw) {
+                        $q->orWhere('order_number', 'like', "%{$escapedClean}%");
+                    }
+
+                    $q->orWhereHas('order', function ($oq) use ($escapedRaw, $escapedClean) {
+                        $oq->where('order_number', 'like', "%{$escapedRaw}%");
+
+                        if ($escapedClean !== '' && $escapedClean !== $escapedRaw) {
+                            $oq->orWhere('order_number', 'like', "%{$escapedClean}%");
+                        }
+                    });
+                });
             }
 
             $assignments = $query->orderBy('updated_at', 'desc')->get();
@@ -1276,51 +1343,111 @@ class DeliveryManagementController extends Controller
      * Route: GET /api/orders/driver/started/{driver_user_id?}
      * Route: GET /api/orders/driver/started-orders/{driver_user_id?}
      */
+
     public function getStartedOrders(Request $request, $driver_user_id = null): JsonResponse
     {
         try {
+
             $driverId = $driver_user_id
                 ?? $request->input('driver_user_id')
                 ?? $request->input('assigned_driver_user_id')
                 ?? $request->query('driver_user_id')
                 ?? $request->query('assigned_driver_user_id');
 
-            $query = OrderDriverAssigned::with(['order.items.installation', 'order.payment', 'driver'])
+            /*
+            |--------------------------------------------------------------------------
+            | Base Query
+            |--------------------------------------------------------------------------
+            */
+            $query = OrderDriverAssigned::with([
+                'order.items.installation',
+                'order.payment',
+                'driver'
+            ])
                 ->where('driver_status', 'started');
 
+            /*
+            |--------------------------------------------------------------------------
+            | Driver Filter
+            |--------------------------------------------------------------------------
+            */
             if (!empty($driverId)) {
+
                 $driver = User::find($driverId);
+
                 if (!$driver) {
                     return response()->json([
                         'status' => 'error',
                         'message' => "Driver user ID '{$driverId}' not found."
                     ], 404);
                 }
+
                 $query->where('assigned_driver_user_id', $driverId);
             }
 
-            $assignments = $query->orderBy('started_at', 'desc')->orderBy('updated_at', 'desc')->get();
+            /*
+            |--------------------------------------------------------------------------
+            | Search By Order Number Only
+            |--------------------------------------------------------------------------
+            */
+            if ($request->filled('search')) {
 
+                $search = trim($request->input('search'));
+
+                $query->whereHas('order', function ($q) use ($search) {
+                    $q->where('order_number', 'like', "%{$search}%");
+                });
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | Get Started Orders
+            |--------------------------------------------------------------------------
+            */
+            $assignments = $query
+                ->orderBy('started_at', 'desc')
+                ->orderBy('updated_at', 'desc')
+                ->get();
+
+            /*
+            |--------------------------------------------------------------------------
+            | Format Assignment Data
+            |--------------------------------------------------------------------------
+            */
             $formattedAssignments = $assignments->map(function ($assignment) {
                 return $this->formatAssignmentData($assignment);
             });
 
+            /*
+            |--------------------------------------------------------------------------
+            | JSON Response
+            |--------------------------------------------------------------------------
+            */
             return response()->json([
                 'status' => 'success',
+
                 'message' => 'Started delivery orders retrieved successfully.',
+
                 'driver_user_id' => $driverId ? (int) $driverId : null,
+
+                'search' => $request->input('search', ''),
+
                 'count' => $formattedAssignments->count(),
+
                 'data' => $formattedAssignments
             ], 200);
 
         } catch (Exception $e) {
+
             Log::error('Get Started Delivery Orders Error: ' . $e->getMessage());
+
             return response()->json([
                 'status' => 'error',
                 'message' => 'Failed to retrieve started delivery orders: ' . $e->getMessage()
             ], 500);
         }
     }
+
 
     /**
      * Helper to process status updates consistently.
@@ -1633,7 +1760,7 @@ class DeliveryManagementController extends Controller
         $driverItemsCount = $visibleItems->count();
 
         $verifiedItemsCount = $visibleItems
-            ->filter(fn ($item) => (bool) $item->is_packer_verified)
+            ->filter(fn($item) => (bool) $item->is_packer_verified)
             ->count();
 
         $isBagVerified = (bool) (
@@ -1878,8 +2005,10 @@ class DeliveryManagementController extends Controller
             $tagList = is_array($productTags) ? $productTags : explode(',', (string) $productTags);
             foreach ($tagList as $tag) {
                 $trimmed = trim(strtolower((string) $tag));
-                if (in_array($trimmed, ['vs', 'virtual stock', 'virtual_stock'], true)
-                    || preg_match('/\b(vs|virtual[\s_-]*stock)\b/i', $trimmed)) {
+                if (
+                    in_array($trimmed, ['vs', 'virtual stock', 'virtual_stock'], true)
+                    || preg_match('/\b(vs|virtual[\s_-]*stock)\b/i', $trimmed)
+                ) {
                     return true;
                 }
             }
@@ -2692,6 +2821,154 @@ class DeliveryManagementController extends Controller
             return response()->json([
                 'status' => 'error',
                 'message' => 'Failed to process partial order cancellation: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    /**
+     * Upload or retrieve the delivery slip / proof of delivery receipt for an order.
+     * Route: GET|POST /api/mobile/driver/delivery-slip-upload
+     */
+    public function deliverySlipUpload(Request $request): JsonResponse
+    {
+        try {
+            $rawJson = json_decode($request->getContent(), true) ?? [];
+
+            $orderNumber = trim((string) (
+                $request->input('order_number')
+                ?? $request->query('order_number')
+                ?? ($rawJson['order_number'] ?? '')
+            ));
+
+            if ($orderNumber === '') {
+                return response()->json([
+                    'success' => false,
+                    'status' => 'error',
+                    'message' => 'The order_number field is required.',
+                ], 422);
+            }
+
+            $cleanOrderNumber = ltrim($orderNumber, '#');
+
+            $order = Order::where('order_number', $orderNumber)
+                ->orWhere('order_number', $cleanOrderNumber)
+                ->orWhere('order_number', '#' . $cleanOrderNumber)
+                ->first();
+
+            if (!$order) {
+                return response()->json([
+                    'success' => false,
+                    'status' => 'error',
+                    'message' => "Order '{$orderNumber}' not found.",
+                ], 404);
+            }
+
+            // Detect uploaded file from common field names
+            $fileKey = null;
+            foreach (['file', 'delivery_slip', 'slip', 'receipt', 'photo', 'image', 'attachment'] as $candidate) {
+                if ($request->hasFile($candidate)) {
+                    $fileKey = $candidate;
+                    break;
+                }
+            }
+
+            if ($request->isMethod('get') && !$fileKey) {
+                return response()->json([
+                    'success' => true,
+                    'status' => 'success',
+                    'message' => $order->delivery_slip
+                        ? 'Delivery slip retrieved successfully.'
+                        : 'No delivery slip uploaded yet for this order.',
+                    'data' => [
+                        'order_id' => $order->id,
+                        'order_number' => $order->order_number,
+                        'delivery_slip' => $order->delivery_slip,
+                    ],
+                ], 200);
+            }
+
+            if (!$fileKey) {
+                return response()->json([
+                    'success' => false,
+                    'status' => 'error',
+                    'message' => 'Please upload a delivery slip file.',
+                ], 422);
+            }
+
+            $validator = \Illuminate\Support\Facades\Validator::make($request->all(), [
+                $fileKey => 'required|file|mimes:jpg,jpeg,png,webp,pdf|max:10240',
+            ]);
+
+            if ($validator->fails()) {
+                return response()->json([
+                    'success' => false,
+                    'status' => 'error',
+                    'message' => 'Invalid delivery slip file.',
+                    'errors' => $validator->errors(),
+                ], 422);
+            }
+
+            $uploadedFile = $request->file($fileKey);
+            if (!$uploadedFile || !$uploadedFile->isValid()) {
+                return response()->json([
+                    'success' => false,
+                    'status' => 'error',
+                    'message' => 'Uploaded file is invalid or corrupted.',
+                ], 422);
+            }
+
+            $uploadDir = public_path('uploads/delivery_slips');
+            if (!file_exists($uploadDir)) {
+                mkdir($uploadDir, 0777, true);
+            }
+
+            $extension = strtolower($uploadedFile->getClientOriginalExtension() ?: 'jpg');
+            $safeOrderNum = preg_replace('/[^A-Za-z0-9_-]/', '', $cleanOrderNumber) ?: (string) $order->id;
+            $filename = 'slip_' . $safeOrderNum . '_' . time() . '_' . substr(md5(uniqid('', true)), 0, 6) . '.' . $extension;
+
+            $uploadedFile->move($uploadDir, $filename);
+            $slipUrl = url('uploads/delivery_slips/' . $filename);
+
+            $order->update([
+                'delivery_slip' => $slipUrl,
+            ]);
+
+            $user = Auth::user();
+            $assignment = OrderDriverAssigned::where('order_id', $order->id)->first();
+            $driverUserId = $user ? $user->id : ($assignment?->assigned_driver_user_id ?? $request->input('user_id'));
+            $driverName = $user ? $user->name : ($assignment?->driver_name ?? ($request->input('user_name') ?? 'Driver User'));
+
+            OrderStatusLog::create([
+                'order_id' => $order->id,
+                'user_id' => $driverUserId,
+                'user_name' => $driverName,
+                'action' => 'delivery_slip_uploaded',
+                'old_status' => $order->status,
+                'new_status' => $order->status,
+                'notes' => "Delivery slip uploaded: {$slipUrl}",
+            ]);
+
+            return response()->json([
+                'success' => true,
+                'status' => 'success',
+                'message' => 'Delivery slip uploaded successfully.',
+                'data' => [
+                    'order_id' => $order->id,
+                    'order_number' => $order->order_number,
+                    'file_name' => $filename,
+                    'delivery_slip' => $slipUrl,
+                    'uploaded_at' => now()->toIso8601String(),
+                ],
+            ], 200);
+        } catch (Exception $e) {
+            Log::error('Delivery Slip Upload Error: ' . $e->getMessage(), [
+                'trace' => $e->getTraceAsString(),
+            ]);
+
+            return response()->json([
+                'success' => false,
+                'status' => 'error',
+                'message' => 'Failed to upload delivery slip: ' . $e->getMessage(),
             ], 500);
         }
     }

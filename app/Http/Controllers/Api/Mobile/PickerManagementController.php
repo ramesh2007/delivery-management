@@ -14,7 +14,7 @@ use Illuminate\Support\Facades\Validator;
 
 class PickerManagementController extends Controller
 {
-        protected ShopifyService $shopifyService;
+    protected ShopifyService $shopifyService;
 
     public function __construct(ShopifyService $shopifyService)
     {
@@ -26,49 +26,42 @@ class PickerManagementController extends Controller
      * Auto-syncs with Shopify silently so mobile users don't need a manual sync endpoint.
      * Route: GET /api/orders
      */
-   
 
     public function index(Request $request)
     {
         $query = Order::query()
             ->with([
                 'items',
-                // 'items.vendor',
-                // 'items.product',
-                // 'items.rack',
-                // 'items.bin',
             ])
             ->where('status', 'pending'); // Only pending orders
-    
+
         /*
         |--------------------------------------------------------------------------
-        | Search
+        | Search by Order Number Only (Minimum 2 Characters)
         |--------------------------------------------------------------------------
         */
         if ($request->filled('search')) {
-            $search = $request->input('search');
-    
-            $query->where(function ($q) use ($search) {
-                $q->where('order_number', 'like', "%{$search}%")
-                    ->orWhere('customer_name', 'like', "%{$search}%")
-                    ->orWhere('customer_phone', 'like', "%{$search}%")
-                    ->orWhere('email', 'like', "%{$search}%");
-            });
+            $search = trim($request->input('search'));
+
+            // Search only when at least 2 characters are entered
+            if (strlen($search) >= 2) {
+                $query->where('order_number', 'like', "%{$search}%");
+            }
         }
-    
+
         /*
         |--------------------------------------------------------------------------
-        | Assigned picker filter
+        | Assigned Picker Filter
         |--------------------------------------------------------------------------
         */
         if ($request->filled('assigned_to')) {
             $assignedTo = $request->input('assigned_to');
-    
+
             $query->whereHas('items', function ($q) use ($assignedTo) {
                 $q->where('assigned_to', $assignedTo);
             });
         }
-    
+
         /*
         |--------------------------------------------------------------------------
         | Pagination
@@ -77,85 +70,93 @@ class PickerManagementController extends Controller
         $orders = $query
             ->orderBy('created_at', 'desc')
             ->paginate(15);
-    
+
         /*
         |--------------------------------------------------------------------------
-        | Format orders
+        | Format Orders
         |--------------------------------------------------------------------------
         */
         $orders->getCollection()->transform(function ($order) {
-    
+
             return [
                 'order_number' => $order->order_number,
-    
+
                 'created_at' => $order->created_at
                     ? $order->created_at->toIso8601String()
                     : null,
-    
+
                 'status' => $order->status,
-    
+
                 'financial_status' => $order->financial_status,
-    
+
                 'total_price' => $order->total_price,
-    
+
                 'currency' => $order->currency,
-    
+
                 'customer_name' => $order->customer_name,
-    
+
                 'email' => $order->email,
-    
+
                 'phone' => $order->customer_phone ?? $order->phone,
-    
+
                 'bag_count' => $order->bag_count,
-    
+
                 'shipping_address' => $order->shipping_address,
-                 // Order-level product tag: VS if any item has VS
+
+                // Order-level product tag
                 'product_tag' => $order->items->contains(function ($item) {
                     return collect(explode(',', $item->product_tags ?? ''))
                         ->map(fn($tag) => trim($tag))
                         ->contains('VS');
                 }) ? 'VS' : null,
+
                 'is_installable' => $order->items->contains(function ($item) {
                     return (bool) $item->is_installable;
                 }),
+
                 'items' => $order->items->map(function ($item) {
-    
+
                     return [
                         'line_item_id' => $item->line_item_id,
-    
+
                         'product_name' => $item->product_name,
-    
+
                         'sku' => $item->sku ?? $item->product_code,
-    
+
                         'barcode' => $item->barcode,
-    
+
                         'quantity' => (int) $item->quantity,
-    
+
                         'unit_price' => $item->unit_price,
-    
+
                         'vendor' => $item->vendor,
-    
+
                         'rack' => $item->rack,
-    
+
                         'bin' => $item->bin,
-    
+
                         'imageUrl' => $item->imageUrl
                             ?? $item->image_url
                             ?? $item->image,
+
                         'product_tag' => collect(explode(',', $item->product_tags ?? ''))
-                                        ->map(fn($tag) => trim($tag))
-                                        ->contains('VS') ? 'VS' : null,
+                            ->map(fn($tag) => trim($tag))
+                            ->contains('VS') ? 'VS' : null,
+
                         'status' => $item->status,
+
                         'is_installable' => $item->is_installable,
+
                         'is_assigned' => !is_null($item->assigned_to),
+
                         'is_flagged' => (bool) $item->is_flagged,
-    
+
                         'flag_reason' => $item->flag_reason,
                     ];
                 })->values(),
             ];
         });
-    
+
         /*
         |--------------------------------------------------------------------------
         | Response
@@ -163,9 +164,9 @@ class PickerManagementController extends Controller
         */
         return response()->json([
             'success' => true,
-    
+
             'data' => $orders->items(),
-    
+
             'pagination' => [
                 'current_page' => $orders->currentPage(),
                 'per_page' => $orders->perPage(),
@@ -179,6 +180,8 @@ class PickerManagementController extends Controller
             ],
         ]);
     }
+
+
     /**
      * Get all assigned orders and line item details for a specific user ID (or order ID)
      * Route: GET /api/orders/{id}
@@ -189,29 +192,52 @@ class PickerManagementController extends Controller
 
 
 
+
     public function apiOrdersById(Request $request, $id)
     {
         $idStr = trim((string) $id);
 
-        
         $query = Order::with([
             'items' => function ($query) use ($idStr) {
                 $query->where('assigned_to', $idStr)
                     ->whereIn('status', ['pending', 'picker_assigned']);
             }
         ])
-        ->where('assigned_to', $idStr)
-        ->whereIn('status', ['picking', 'pending'])
-        ->whereHas('items', function ($query) use ($idStr) {
-            $query->where('assigned_to', $idStr)
-                ->whereIn('status', ['pending', 'picker_assigned']);
-        });
+            ->where('assigned_to', $idStr)
+            ->whereIn('status', ['picking', 'pending'])
+            ->whereHas('items', function ($query) use ($idStr) {
+                $query->where('assigned_to', $idStr)
+                    ->whereIn('status', ['pending', 'picker_assigned']);
+            });
 
+        /*
+        |--------------------------------------------------------------------------
+        | Search By Order Number Only (Minimum 2 Characters)
+        |--------------------------------------------------------------------------
+        */
+        if ($request->filled('search')) {
+            $search = trim($request->input('search'));
 
+            // Apply search only when at least 2 characters are entered
+            if (strlen($search) >= 2) {
+                $query->where('order_number', 'like', "%{$search}%");
+            }
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Pagination
+        |--------------------------------------------------------------------------
+        */
         $orders = $query
             ->orderBy('created_at', 'desc')
             ->paginate(15);
 
+        /*
+        |--------------------------------------------------------------------------
+        | Format Orders
+        |--------------------------------------------------------------------------
+        */
         $orders->getCollection()->transform(function ($order) {
 
             return [
@@ -233,11 +259,17 @@ class PickerManagementController extends Controller
 
                     return [
                         'line_item_id' => $item->line_item_id,
+
                         'product_name' => $item->product_name,
+
                         'sku' => $item->sku ?? $item->product_code ?? null,
+
                         'barcode' => $item->barcode,
+
                         'quantity' => (int) $item->quantity,
+
                         'rack' => $item->rack ?? null,
+
                         'bin' => $item->bin ?? null,
 
                         'imageUrl' => $item->image
@@ -247,13 +279,17 @@ class PickerManagementController extends Controller
                         'product_tag' => collect(explode(',', $item->product_tags ?? ''))
                             ->map(fn($tag) => trim($tag))
                             ->contains(fn($tag) => strcasecmp($tag, 'VS') === 0)
-                                ? 'VS'
-                                : null,
+                            ? 'VS'
+                            : null,
 
                         'status' => $item->status,
+
                         'is_installable' => (bool) $item->is_installable,
+
                         'is_assigned' => !empty($item->assigned_to),
+
                         'is_flagged' => (bool) $item->is_flagged,
+
                         'flag_reason' => $item->flag_reason,
                     ];
 
@@ -261,8 +297,14 @@ class PickerManagementController extends Controller
             ];
         });
 
+        /*
+        |--------------------------------------------------------------------------
+        | JSON Response
+        |--------------------------------------------------------------------------
+        */
         return response()->json([
             'success' => true,
+
             'data' => $orders->items(),
 
             'pagination' => [
@@ -274,13 +316,14 @@ class PickerManagementController extends Controller
         ]);
     }
 
+
     /**
      * Get completed/picked order details for a specific user ID where items were picked by that user
      * Route: GET /api/orders-complete/{id}
      *
      * Returns an array of orders & picked line items by user_id.
      */
- 
+
     public function apiOrdersComplete(Request $request, $id)
     {
         $idStr = trim((string) $id);
@@ -304,14 +347,14 @@ class PickerManagementController extends Controller
         |--------------------------------------------------------------------------
         */
         $orders = Order::with([
-                'items.assignedUser',
-                'items.pickedUser',
-                'items.packedUser',
-                'items.deliveredUser',
-                'items.packerVerifiedUser',
-                'assignedUser',
-                'deliveredUser',
-            ])
+            'items.assignedUser',
+            'items.pickedUser',
+            'items.packedUser',
+            'items.deliveredUser',
+            'items.packerVerifiedUser',
+            'assignedUser',
+            'deliveredUser',
+        ])
             ->whereIn('status', ['picked', 'partialy_picked'])
             ->whereHas('items', function ($q) use ($idStr) {
                 $q->where('picked_by', $idStr)
@@ -361,27 +404,27 @@ class PickerManagementController extends Controller
                 'items' => $items->map(function ($item) {
 
                     return [
-                        'line_item_id'   => $item->line_item_id,
+                        'line_item_id' => $item->line_item_id,
 
-                        'product_id'     => $item->product_id,
+                        'product_id' => $item->product_id,
 
-                        'product_code'   => $item->product_code,
+                        'product_code' => $item->product_code,
 
-                        'barcode'        => $item->barcode,
+                        'barcode' => $item->barcode,
 
-                        'product_name'   => $item->product_name,
+                        'product_name' => $item->product_name,
 
-                        'image_url'      => $item->image ?? $item->image_url ?? null,
+                        'image_url' => $item->image ?? $item->image_url ?? null,
 
-                        'quantity'       => (int) $item->quantity,
+                        'quantity' => (int) $item->quantity,
 
-                        'status'         => $item->status,
+                        'status' => $item->status,
 
                         'is_installable' => (bool) $item->is_installable,
 
-                        'is_flagged'     => (bool) $item->is_flagged,
+                        'is_flagged' => (bool) $item->is_flagged,
 
-                        'flag_reason'    => $item->flag_reason,
+                        'flag_reason' => $item->flag_reason,
                     ];
                 })->values(),
             ];
@@ -398,9 +441,9 @@ class PickerManagementController extends Controller
             'data' => $orders->items(),
 
             'pagination' => [
-                'current_page'  => $orders->currentPage(),
-                'per_page'      => $orders->perPage(),
-                'total'         => $orders->total(),
+                'current_page' => $orders->currentPage(),
+                'per_page' => $orders->perPage(),
+                'total' => $orders->total(),
                 'has_more_pages' => $orders->hasMorePages(),
             ],
         ]);
@@ -588,11 +631,11 @@ class PickerManagementController extends Controller
             ? $authUser->name
             : (
                 $dbUser
-                    ? $dbUser->name
-                    : (
-                        $request->input('picker_name')
-                        ?? $request->input('user_name')
-                    )
+                ? $dbUser->name
+                : (
+                    $request->input('picker_name')
+                    ?? $request->input('user_name')
+                )
             );
 
         // If user ID was not supplied, try finding by name
@@ -626,11 +669,7 @@ class PickerManagementController extends Controller
         // 2. Transaction
         // ============================================================
 
-        return DB::transaction(function () use (
-            $request,
-            $userId,
-            $userName
-        ) {
+        return DB::transaction(function () use ($request, $userId, $userName) {
 
             // ========================================================
             // 3. Normalize order ID
@@ -715,10 +754,7 @@ class PickerManagementController extends Controller
             // 7. Find order
             // ========================================================
 
-            $order = Order::where(function ($query) use (
-                $orderIdStr,
-                $cleanOrderId
-            ) {
+            $order = Order::where(function ($query) use ($orderIdStr, $cleanOrderId) {
                 $query
                     ->where('id', $orderIdStr)
                     ->orWhere('order_number', $orderIdStr)
@@ -737,10 +773,7 @@ class PickerManagementController extends Controller
 
                     $this->shopifyService->syncOrdersToDatabase();
 
-                    $order = Order::where(function ($query) use (
-                        $orderIdStr,
-                        $cleanOrderId
-                    ) {
+                    $order = Order::where(function ($query) use ($orderIdStr, $cleanOrderId) {
                         $query
                             ->where('id', $orderIdStr)
                             ->orWhere('order_number', $orderIdStr)
@@ -789,10 +822,7 @@ class PickerManagementController extends Controller
                 $order->id
             );
 
-            $itemsQuery->where(function ($query) use (
-                $lineItemIds,
-                $orderItemIds
-            ) {
+            $itemsQuery->where(function ($query) use ($lineItemIds, $orderItemIds) {
 
                 if (!empty($lineItemIds)) {
                     $query->whereIn(
@@ -917,7 +947,7 @@ class PickerManagementController extends Controller
                 // Log item assignment
                 // ----------------------------------------------------
 
-                 OrderStatusLog::create([
+                OrderStatusLog::create([
                     'order_id' => $order->id,
                     'order_item_id' => $item->id,
 
@@ -1545,12 +1575,12 @@ class PickerManagementController extends Controller
                     if (!empty($userName)) {
                         if (!empty($userEmail)) {
                             $q->orWhere('email', $userName)
-                              ->orWhere('name', $userName)
-                              ->orWhere('name', 'like', "%{$userName}%");
+                                ->orWhere('name', $userName)
+                                ->orWhere('name', 'like', "%{$userName}%");
                         } else {
                             $q->where('email', $userName)
-                              ->orWhere('name', $userName)
-                              ->orWhere('name', 'like', "%{$userName}%");
+                                ->orWhere('name', $userName)
+                                ->orWhere('name', 'like', "%{$userName}%");
                         }
                     }
                 })
@@ -1681,9 +1711,9 @@ class PickerManagementController extends Controller
                 $order = Order::with('items')
                     ->where(function ($q) use ($orderIdRaw, $cleanOrderId) {
                         $q->where('id', $orderIdRaw)
-                          ->orWhere('order_number', $orderIdRaw)
-                          ->orWhere('order_number', $cleanOrderId)
-                          ->orWhere('order_number', '#' . $cleanOrderId);
+                            ->orWhere('order_number', $orderIdRaw)
+                            ->orWhere('order_number', $cleanOrderId)
+                            ->orWhere('order_number', '#' . $cleanOrderId);
                     })
                     ->first();
 
@@ -1693,9 +1723,9 @@ class PickerManagementController extends Controller
                         $order = Order::with('items')
                             ->where(function ($q) use ($orderIdRaw, $cleanOrderId) {
                                 $q->where('id', $orderIdRaw)
-                                  ->orWhere('order_number', $orderIdRaw)
-                                  ->orWhere('order_number', $cleanOrderId)
-                                  ->orWhere('order_number', '#' . $cleanOrderId);
+                                    ->orWhere('order_number', $orderIdRaw)
+                                    ->orWhere('order_number', $cleanOrderId)
+                                    ->orWhere('order_number', '#' . $cleanOrderId);
                             })
                             ->first();
                     } catch (\Exception $e) {
@@ -2105,14 +2135,14 @@ class PickerManagementController extends Controller
 
             // 9. Separate regular, VS, and installation items.
             $installationItems = $allItems->filter(
-                fn ($item) => $isInstallationItem($item)
+                fn($item) => $isInstallationItem($item)
             );
 
             $vsItems = $allItems->reject(
-                fn ($item) => $isInstallationItem($item)
+                fn($item) => $isInstallationItem($item)
             )->filter(
-                fn ($item) => $isVsItem($item)
-            );
+                    fn($item) => $isVsItem($item)
+                );
 
             $specialItemIds = $installationItems
                 ->merge($vsItems)
@@ -2120,7 +2150,7 @@ class PickerManagementController extends Controller
                 ->unique();
 
             $regularItems = $allItems->reject(
-                fn ($item) => $specialItemIds->contains($item->id)
+                fn($item) => $specialItemIds->contains($item->id)
             );
 
             // Statuses that mean an item has completed the picking stage.
@@ -2132,9 +2162,7 @@ class PickerManagementController extends Controller
 
             // 10. Check whether all regular items have been picked.
             $allRegularPicked = $regularItems->isNotEmpty()
-                && $regularItems->every(function ($item) use (
-                    $pickedStageStatuses
-                ) {
+                && $regularItems->every(function ($item) use ($pickedStageStatuses) {
                     return in_array(
                         strtolower(trim((string) $item->status)),
                         $pickedStageStatuses,
@@ -2145,7 +2173,7 @@ class PickerManagementController extends Controller
             // 11. Check whether any VS or installation item is unfinished.
             $unfinishedSpecialItems = $allItems
                 ->filter(
-                    fn ($item) => $specialItemIds->contains($item->id)
+                    fn($item) => $specialItemIds->contains($item->id)
                 )
                 ->filter(function ($item) use ($pickedStageStatuses) {
                     return !in_array(
@@ -2166,7 +2194,7 @@ class PickerManagementController extends Controller
             if (
                 $allItems->isNotEmpty() &&
                 $allStatuses->every(
-                    fn ($status) => strtolower(trim((string) $status))
+                    fn($status) => strtolower(trim((string) $status))
                         === 'delivered'
                 )
             ) {
@@ -2184,7 +2212,7 @@ class PickerManagementController extends Controller
             } elseif (
                 $allItems->isNotEmpty() &&
                 $allStatuses->every(
-                    fn ($status) => in_array(
+                    fn($status) => in_array(
                         strtolower(trim((string) $status)),
                         ['packed', 'delivered'],
                         true
@@ -2196,7 +2224,7 @@ class PickerManagementController extends Controller
             } elseif (
                 $allItems->isNotEmpty() &&
                 $allStatuses->every(
-                    fn ($status) => in_array(
+                    fn($status) => in_array(
                         strtolower(trim((string) $status)),
                         $pickedStageStatuses,
                         true
@@ -2207,7 +2235,7 @@ class PickerManagementController extends Controller
 
             } elseif (
                 $allStatuses->contains(
-                    fn ($status) => in_array(
+                    fn($status) => in_array(
                         strtolower(trim((string) $status)),
                         $pickedStageStatuses,
                         true
@@ -2313,10 +2341,10 @@ class PickerManagementController extends Controller
                 'name' => $order->deliveredUser ? $order->deliveredUser->name : ($order->delivered_user_name ?? 'Driver User'),
                 'delivered_at' => $order->delivered_at ? $order->delivered_at->toIso8601String() : null,
             ] : ($order->driverAssignment ? [
-                'id' => (int) $order->driverAssignment->assigned_driver_user_id,
-                'name' => $order->driverAssignment->driver_name,
-                'delivered_at' => $order->driverAssignment->delivered_at ? $order->driverAssignment->delivered_at->toIso8601String() : null,
-            ] : null),
+                    'id' => (int) $order->driverAssignment->assigned_driver_user_id,
+                    'name' => $order->driverAssignment->driver_name,
+                    'delivered_at' => $order->driverAssignment->delivered_at ? $order->driverAssignment->delivered_at->toIso8601String() : null,
+                ] : null),
             'pickers' => $pickers,
             'packers' => $packers,
             'customer' => [
@@ -2645,10 +2673,10 @@ class PickerManagementController extends Controller
             $isSpecialItem = function ($item) {
 
                 $tags = collect(explode(',', $item->product_tags ?? ''))
-                    ->map(fn ($tag) => trim($tag));
+                    ->map(fn($tag) => trim($tag));
 
                 $isVs = $tags->contains(
-                    fn ($tag) => strcasecmp($tag, 'VS') === 0
+                    fn($tag) => strcasecmp($tag, 'VS') === 0
                 );
 
                 $isInstallation = (bool) ($item->is_installable ?? false);
@@ -2657,11 +2685,11 @@ class PickerManagementController extends Controller
             };
 
             $regularItems = $items->filter(
-                fn ($item) => !$isSpecialItem($item)
+                fn($item) => !$isSpecialItem($item)
             );
 
             $specialItems = $items->filter(
-                fn ($item) => $isSpecialItem($item)
+                fn($item) => $isSpecialItem($item)
             );
 
             $allStatuses = $items->pluck('status');
@@ -2677,33 +2705,33 @@ class PickerManagementController extends Controller
             // All items delivered.
             if (
                 $allStatuses->isNotEmpty()
-                && $allStatuses->every(fn ($status) => $status === 'delivered')
+                && $allStatuses->every(fn($status) => $status === 'delivered')
             ) {
 
                 $newOrderStatus = 'delivered';
 
-            // All items are packed or delivered, and at least one is packed.
+                // All items are packed or delivered, and at least one is packed.
             } elseif (
                 $allStatuses->isNotEmpty()
                 && $allStatuses->every(
-                    fn ($status) => in_array($status, ['packed', 'delivered'])
+                    fn($status) => in_array($status, ['packed', 'delivered'])
                 )
             ) {
 
                 $newOrderStatus = 'packed';
 
-            // All regular items are picked, but at least one VS or
-            // installation item is still not picked.
+                // All regular items are picked, but at least one VS or
+                // installation item is still not picked.
             } elseif (
                 $regularItems->isNotEmpty()
                 && $regularItems->every(
-                    fn ($item) => in_array(
+                    fn($item) => in_array(
                         $item->status,
                         $completedPickingStatuses
                     )
                 )
                 && $specialItems->contains(
-                    fn ($item) => !in_array(
+                    fn($item) => !in_array(
                         $item->status,
                         $completedPickingStatuses
                     )
@@ -2712,11 +2740,11 @@ class PickerManagementController extends Controller
 
                 $newOrderStatus = 'partialy_picked';
 
-            // All items have been picked, packed, or delivered.
+                // All items have been picked, packed, or delivered.
             } elseif (
                 $allStatuses->isNotEmpty()
                 && $allStatuses->every(
-                    fn ($status) => in_array(
+                    fn($status) => in_array(
                         $status,
                         $completedPickingStatuses
                     )
@@ -2725,10 +2753,10 @@ class PickerManagementController extends Controller
 
                 $newOrderStatus = 'picked';
 
-            // At least one item has progressed, but other items remain.
+                // At least one item has progressed, but other items remain.
             } elseif (
                 $allStatuses->contains(
-                    fn ($status) => in_array(
+                    fn($status) => in_array(
                         $status,
                         $completedPickingStatuses
                     )

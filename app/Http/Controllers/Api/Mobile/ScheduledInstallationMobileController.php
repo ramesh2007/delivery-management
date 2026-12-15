@@ -35,398 +35,582 @@ class ScheduledInstallationMobileController extends Controller
      * @param int|string|null $installer_userid
      * @return JsonResponse
      */
-    // public function getScheduledInstallationByInstallerUserId(Request $request, $installer_userid = null): JsonResponse
-    // {
-    //     try {
-    //         // 1. Resolve installer user ID from route param, query param, body, or Auth
-    //         $resolvedId = $installer_userid
-    //             ?? $request->route('installer_userid')
-    //             ?? $request->input('installer_userid')
-    //             ?? $request->input('installer_id')
-    //             ?? $request->input('user_id')
-    //             ?? $request->query('installer_userid')
-    //             ?? $request->query('installer_id')
-    //             ?? $request->query('user_id')
-    //             ?? Auth::id();
+    /**
+     * Retrieve and display a list of all installation orders assigned to a particular installer using installer_userid.
+     *
+     * Route: POST /api/mobile/scheduled/get/{installer_userid}
+     *
+     * @param Request $request
+     * @param int|string|null $installer_userid
+     * @return JsonResponse
+     */
 
-    //         if (empty($resolvedId)) {
-    //             return response()->json([
-    //                 'status' => 'error',
-    //                 'message' => 'Installer user ID is required. Pass installer_userid in the URL path or request body.',
-    //             ], 422);
-    //         }
+    public function getScheduledInstallationByInstallerUserId(
+        Request $request,
+        $installer_userid = null
+    ): JsonResponse {
+        try {
+            // 1. Resolve installer user ID
+            $resolvedId = $installer_userid
+                ?? $request->route('installer_userid')
+                ?? $request->input('installer_userid')
+                ?? $request->input('installer_id')
+                ?? $request->input('user_id')
+                ?? $request->query('installer_userid')
+                ?? $request->query('installer_id')
+                ?? $request->query('user_id')
+                ?? Auth::id();
 
-    //         $idStr = trim((string) $resolvedId);
+            if (empty($resolvedId)) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Installer user ID is required. Pass installer_userid in the URL path or request body.',
+                ], 422);
+            }
 
-    //         // 2. Resolve installer details (from users table or fallback constant technicians)
-    //         $installerUser = User::find($idStr);
-    //         $installerName = $installerUser?->name;
+            $idStr = trim((string) $resolvedId);
 
-    //         if (!$installerName && class_exists(InstallationLevelController::class)) {
-    //             $tech = collect(InstallationLevelController::TECHNICIANS)
-    //                 ->first(function ($t) use ($idStr) {
-    //                     return (string) ($t['id'] ?? '') === $idStr
-    //                         || (string) ($t['technician_id'] ?? '') === $idStr;
-    //                 });
-    //             if ($tech) {
-    //                 $installerName = $tech['name'] ?? ($tech['technician_name'] ?? null);
-    //             }
-    //         }
+            // 2. Resolve installer details
+            $installerUser = User::find($idStr);
+            $installerName = $installerUser?->name;
 
-    //         // 3. Optional filters
-    //         $statusFilter = $request->input('status') ?? $request->query('status');
-    //         $search = trim((string) ($request->input('search') ?? $request->query('search', '')));
+            if (!$installerName && class_exists(InstallationLevelController::class)) {
+                $tech = collect(InstallationLevelController::TECHNICIANS)
+                    ->first(function ($t) use ($idStr) {
+                        return (string) ($t['id'] ?? '') === $idStr
+                            || (string) ($t['technician_id'] ?? '') === $idStr;
+                    });
 
-    //         // 4. Query orders assigned to this installer
-    //         $ordersQuery = Order::with([
-    //             'items.installation',
-    //             'items.installationImages',
-    //             'assignedUser',
-    //             'technicianSchedules',
-    //             'payment',
-    //             'installationImages',
-    //             'discrepancies',
-    //             'logs' => function ($q) {
-    //                 $q->latest()->limit(10);
-    //             }
-    //         ]);
+                if ($tech) {
+                    $installerName = $tech['name'] ?? ($tech['technician_name'] ?? null);
+                }
+            }
 
-    //         // Filter orders to only those having installable items
-    //         $ordersQuery->whereHas('items', function ($iq) {
-    //             $iq->where('is_installable', true);
-    //         });
+            // 3. Optional filters
+            $statusFilter = $request->input('status') ?? $request->query('status');
+            $search = trim((string) (
+                $request->input('search') ?? $request->query('search', '')
+            ));
 
-    //         // Filter for orders where this installer is assigned (unless 'all' is requested)
-    //         if ($idStr !== 'all' && !filter_var($request->query('all', false), FILTER_VALIDATE_BOOLEAN)) {
-    //             $ordersQuery->where(function ($q) use ($idStr, $installerName) {
-    //                 // Direct assignment on line items (item-wise installer priority)
-    //                 $q->whereHas('items', function ($iq) use ($idStr, $installerName) {
-    //                     $iq->where('is_installable', true);
-    //                     $iq->where(function ($sub) use ($idStr, $installerName) {
-    //                         $sub->where('assigned_to', $idStr);
-    //                         if (!empty($installerName)) {
-    //                             $sub->orWhere('assigned_user_name', $installerName);
-    //                         }
-    //                     });
-    //                 })
-    //                     // Direct assignment on the order
-    //                     ->orWhere('assigned_to', $idStr)
-    //                     // Technician schedules
-    //                     ->orWhereHas('technicianSchedules', function ($tq) use ($idStr, $installerName) {
-    //                         $tq->where('technician_id', $idStr);
-    //                         if (!empty($installerName)) {
-    //                             $tq->orWhere('technician_name', $installerName);
-    //                         }
-    //                     })
-    //                     // Or logged in order status audit logs
-    //                     ->orWhereHas('logs', function ($lq) use ($idStr) {
-    //                         $lq->where('user_id', $idStr)
-    //                             ->whereIn('action', [
-    //                                 'scheduled_installation',
-    //                                 'installation_assigned',
-    //                                 'scheduled_installation_mobile',
-    //                                 'update_installation_status',
-    //                                 'technician_scheduled'
-    //                             ]);
-    //                     });
+            // 4. Query orders
+            $ordersQuery = Order::with([
+                'items.installation',
+                'items.installationImages',
+                'assignedUser',
+                'technicianSchedules',
+                'payment',
+                'installationImages',
+                'discrepancies',
+                'logs' => function ($q) {
+                    $q->latest()->limit(10);
+                }
+            ]);
 
-    //                 if (!empty($installerName)) {
-    //                     $q->orWhere('assigned_user_name', $installerName);
-    //                 }
-    //             });
-    //         }
+            // Only orders having installable items
+            $ordersQuery->whereHas('items', function ($iq) {
+                $iq->where('is_installable', true);
+            });
 
-    //         // Optional status filter (default: remove already started and completed orders from main installation list)
-    //         if (!empty($statusFilter)) {
-    //             if ($statusFilter !== 'all') {
-    //                 $ordersQuery->where(function ($q) use ($statusFilter) {
-    //                     $q->where('status', $statusFilter)
-    //                         ->orWhereHas('items', function ($iq) use ($statusFilter) {
-    //                             $iq->where('is_installable', true)
-    //                                 ->where('status', $statusFilter);
-    //                         });
-    //                 });
-    //             }
-    //         } elseif (!filter_var($request->query('include_all', false), FILTER_VALIDATE_BOOLEAN) && !filter_var($request->query('all', false), FILTER_VALIDATE_BOOLEAN)) {
-    //             // By default, once an order is started or completed, remove it from the main installation list
-    //             $ordersQuery->whereNotIn('status', ['in_progress', 'started', 'stated', 'completed', 'installed']);
-    //             $ordersQuery->whereDoesntHave('items', function ($iq) {
-    //                 $iq->where('is_installable', true)
-    //                     ->where(function ($sub) {
-    //                         $sub->whereIn('status', ['in_progress', 'started', 'stated', 'completed', 'installed'])
-    //                             ->orWhereHas('installation', function ($instQ) {
-    //                                 $instQ->whereIn('status', ['in_progress', 'started', 'stated', 'completed', 'installed']);
-    //                             });
-    //                     });
-    //             });
-    //         }
+            // Filter orders assigned to this installer
+            if (
+                $idStr !== 'all'
+                && !filter_var($request->query('all', false), FILTER_VALIDATE_BOOLEAN)
+            ) {
+                $ordersQuery->where(function ($q) use ($idStr, $installerName) {
 
-    //         // Optional keyword search (order number, customer name, phone, product name)
-    //         if (!empty($search)) {
-    //             $cleanSearch = trim(ltrim($search, '#'));
-    //             $ordersQuery->where(function ($q) use ($search, $cleanSearch) {
-    //                 $q->where('order_number', 'like', "%{$search}%")
-    //                     ->orWhere('order_number', 'like', "%{$cleanSearch}%")
-    //                     ->orWhere('customer_name', 'like', "%{$search}%")
-    //                     ->orWhere('customer_phone', 'like', "%{$search}%")
-    //                     ->orWhereHas('items', function ($iq) use ($search) {
-    //                         $iq->where('is_installable', true)
-    //                             ->where(function ($piq) use ($search) {
-    //                                 $piq->where('product_name', 'like', "%{$search}%")
-    //                                     ->orWhere('product_code', 'like', "%{$search}%");
-    //                             });
-    //                     });
-    //             });
-    //         }
+                    // Direct assignment on line items
+                    $q->whereHas('items', function ($iq) use ($idStr, $installerName) {
+                        $iq->where('is_installable', true);
 
-    //         $orders = $ordersQuery->orderBy('updated_at', 'desc')->get();
+                        $iq->where(function ($sub) use ($idStr, $installerName) {
+                            $sub->where('assigned_to', $idStr);
 
-    //         // 5. Format results into structured mobile payload
-    //         $formattedOrders = $orders->map(function ($order) use ($idStr, $installerName, $request) {
-    //             // Map only installable items with complete installation
-    //             $installableItems = $order->items->filter(function ($item) {
-    //                 return (bool) ($item->is_installable ?? false);
-    //             });
-    //             $allFormattedItems = $installableItems->map(function ($item) use ($idStr, $installerName, $order) {
-    //                 $installation = $item->installation;
-    //                 $isInstallableBool = (bool) ($item->is_installable ?? false);
+                            if (!empty($installerName)) {
+                                $sub->orWhere('assigned_user_name', $installerName);
+                            }
+                        });
+                    })
 
-    //                 // Resolve installer ID and name item-wise
-    //                 $itemAssignedTo = $item->assigned_to ? (string) $item->assigned_to : null;
-    //                 $itemInstallerId = $itemAssignedTo
-    //                     ? (is_numeric($itemAssignedTo) ? (int) $itemAssignedTo : $itemAssignedTo)
-    //                     : ($order->assigned_to ? (is_numeric($order->assigned_to) ? (int) $order->assigned_to : $order->assigned_to) : (is_numeric($idStr) ? (int) $idStr : $idStr));
+                        // Direct assignment on order
+                        ->orWhere('assigned_to', $idStr)
 
-    //                 $itemInstallerName = $item->assigned_user_name
-    //                     ?: ($item->assignedUser?->name
-    //                         ?: ($order->assigned_user_name ?? $installerName));
+                        // Technician schedules
+                        ->orWhereHas('technicianSchedules', function ($tq) use ($idStr, $installerName) {
+                            $tq->where('technician_id', $idStr);
 
-    //                 if (!$itemInstallerName && $itemInstallerId && class_exists(InstallationLevelController::class)) {
-    //                     $tech = collect(InstallationLevelController::TECHNICIANS)
-    //                         ->first(function ($t) use ($itemInstallerId) {
-    //                             return (string) ($t['id'] ?? '') === (string) $itemInstallerId
-    //                                 || (string) ($t['technician_id'] ?? '') === (string) $itemInstallerId;
-    //                         });
-    //                     if ($tech) {
-    //                         $itemInstallerName = $tech['name'] ?? ($tech['technician_name'] ?? null);
-    //                     }
-    //                 }
+                            if (!empty($installerName)) {
+                                $tq->orWhere('technician_name', $installerName);
+                            }
+                        })
 
-    //                 if (!$itemInstallerName && $itemInstallerId) {
-    //                     $itemInstallerName = 'Installer #' . $itemInstallerId;
-    //                 }
+                        // Order status audit logs
+                        ->orWhereHas('logs', function ($lq) use ($idStr) {
+                            $lq->where('user_id', $idStr)
+                                ->whereIn('action', [
+                                    'scheduled_installation',
+                                    'installation_assigned',
+                                    'scheduled_installation_mobile',
+                                    'update_installation_status',
+                                    'technician_scheduled'
+                                ]);
+                        });
 
-    //                 $isAssignedToThisInstaller = ((string) $item->assigned_to === $idStr)
-    //                     || (!empty($installerName) && $item->assigned_user_name === $installerName)
-    //                     || (empty($item->assigned_to) && ((string) $order->assigned_to === $idStr || (!empty($installerName) && $order->assigned_user_name === $installerName)));
+                    if (!empty($installerName)) {
+                        $q->orWhere('assigned_user_name', $installerName);
+                    }
+                });
+            }
 
-    //                 $latestImg = $item->installationImages?->sortByDesc('id')->first()
-    //                     ?? InstallationImage::where('order_item_id', $item->id)->latest()->first()
-    //                     ?? ($order->installationImages?->sortByDesc('id')->first());
+            // 5. Optional status filter
+            if (!empty($statusFilter)) {
+                if ($statusFilter !== 'all') {
+                    $ordersQuery->where(function ($q) use ($statusFilter) {
+                        $q->where('status', $statusFilter)
+                            ->orWhereHas('items', function ($iq) use ($statusFilter) {
+                                $iq->where('is_installable', true)
+                                    ->where('status', $statusFilter);
+                            });
+                    });
+                }
+            } elseif (
+                !filter_var($request->query('include_all', false), FILTER_VALIDATE_BOOLEAN)
+                && !filter_var($request->query('all', false), FILTER_VALIDATE_BOOLEAN)
+            ) {
+                // Exclude orders already started or completed
+                $ordersQuery->whereNotIn('status', [
+                    'in_progress',
+                    'started',
+                    'stated',
+                    'completed',
+                    'installed'
+                ]);
 
-    //                 $beforeImage = $latestImg?->before_install_image;
-    //                 $afterImage = $latestImg?->after_install_image;
+                $ordersQuery->whereDoesntHave('items', function ($iq) {
+                    $iq->where('is_installable', true)
+                        ->where(function ($sub) {
+                            $sub->whereIn('status', [
+                                'in_progress',
+                                'started',
+                                'stated',
+                                'completed',
+                                'installed'
+                            ])->orWhereHas('installation', function ($instQ) {
+                                $instQ->whereIn('status', [
+                                    'in_progress',
+                                    'started',
+                                    'stated',
+                                    'completed',
+                                    'installed'
+                                ]);
+                            });
+                        });
+                });
+            }
 
-    //                 $instImages = is_array($installation?->images)
-    //                     ? $installation->images
-    //                     : (json_decode($installation?->images ?? '[]', true) ?: []);
+            // 6. Keyword search (supports partial order numbers like "1", "12", "120", "1209")
+            if ($search !== '') {
+                $rawSearch = $search;
+                $cleanSearch = trim(ltrim($rawSearch, '#'));
 
-    //                 if (!$beforeImage && !empty($instImages[0])) {
-    //                     $beforeImage = $instImages[0];
-    //                 }
-    //                 if (!$afterImage && !empty($instImages[1])) {
-    //                     $afterImage = $instImages[1];
-    //                 }
+                $escapedRaw = addcslashes($rawSearch, '%_\\');
+                $escapedClean = addcslashes($cleanSearch, '%_\\');
 
-    //                 $unitPrice = (float) $item->unit_price;
-    //                 $qty = (int) $item->quantity;
-    //                 $sku = $item->product_code ?: ($item->barcode ?: "SKU-{$item->id}");
+                $ordersQuery->where(function ($q) use ($escapedRaw, $escapedClean) {
+                    $q->where('order_number', 'like', "%{$escapedRaw}%");
 
-    //                 $isInstalled = !empty($afterImage) || in_array($installation?->status, ['completed', 'installed']);
+                    if ($escapedClean !== '' && $escapedClean !== $escapedRaw) {
+                        $q->orWhere('order_number', 'like', "%{$escapedClean}%");
+                    }
 
-    //                 $installationPayload = $installation ? [
-    //                     'id' => $installation->id,
-    //                     'order_item_id' => $installation->order_item_id,
-    //                     'installation_type' => $installation->installation_type,
-    //                     'installation_level' => $installation->installation_level,
-    //                     'status' => $isInstalled ? 'installed' : ($installation->status ?? ($item->status ?? 'scheduled')),
-    //                     'notes' => $installation->notes ?? null,
-    //                     'completed_at' => $installation->completed_at?->toIso8601String(),
-    //                     'is_scheduled_assigned' => (bool) $installation->is_scheduled_assigned,
-    //                     'created_at' => $installation->created_at?->toIso8601String(),
-    //                     'updated_at' => $installation->updated_at?->toIso8601String(),
-    //                 ] : null;
+                    $q->orWhere('customer_name', 'like', "%{$escapedRaw}%")
+                        ->orWhere('customer_phone', 'like', "%{$escapedRaw}%")
+                        ->orWhereHas('items', function ($iq) use ($escapedRaw, $escapedClean) {
+                            $iq->where('is_installable', true)
+                                ->where(function ($piq) use ($escapedRaw, $escapedClean) {
+                                    $piq->where('product_name', 'like', "%{$escapedRaw}%")
+                                        ->orWhere('product_code', 'like', "%{$escapedRaw}%")
+                                        ->orWhere('barcode', 'like', "%{$escapedRaw}%");
 
-    //                 $itemData = [
-    //                     'id' => $item->id,
-    //                     'order_id' => $item->order_id,
-    //                     'line_item_id' => $item->line_item_id,
-    //                     'product_name' => $item->product_name,
-    //                     'sku' => $sku,
-    //                     'barcode' => $item->barcode,
-    //                     'image' => $item->image,
-    //                     'quantity' => $qty,
-    //                     'unit_price' => $unitPrice,
-    //                     'total_price' => (float) ($unitPrice * $qty),
-    //                     'currency' => 'QAR',
-    //                     'status' => $isInstalled ? 'installed' : $item->status,
-    //                     'installation_proof_photos' => [
-    //                         'before_install_image' => $beforeImage,
-    //                         'after_install_image' => $afterImage,
-    //                     ],
-    //                     'is_installed' => $isInstalled,
-    //                 ];
+                                    if ($escapedClean !== '' && $escapedClean !== $escapedRaw) {
+                                        $piq->orWhere('product_name', 'like', "%{$escapedClean}%")
+                                            ->orWhere('product_code', 'like', "%{$escapedClean}%")
+                                            ->orWhere('barcode', 'like', "%{$escapedClean}%");
+                                    }
+                                });
+                        });
+                });
+            }
 
-    //                 if ($installationPayload !== null) {
-    //                     $itemData['installation'] = $installationPayload;
-    //                 }
+            $orders = $ordersQuery->orderBy('updated_at', 'desc')->get();
 
-    //                 return $itemData;
-    //             })->values();
+            /*
+             * 7. Update order_installations table.
+             *
+             * is_scheduled_assigned and status are updated on the
+             * related order_installations record, NOT order_items.
+             */
+            foreach ($orders as $order) {
+                foreach ($order->items as $item) {
 
-    //             // Optional filter by query param: ?only_my_items=1 or ?filter_items=assigned
-    //             $onlyMyItems = filter_var($request->query('only_my_items', false), FILTER_VALIDATE_BOOLEAN)
-    //                 || filter_var($request->query('only_assigned_items', false), FILTER_VALIDATE_BOOLEAN)
-    //                 || strtolower((string) $request->query('filter_items', '')) === 'assigned';
+                    if (!(bool) ($item->is_installable ?? false)) {
+                        continue;
+                    }
 
-    //             $displayItems = $allFormattedItems;
-    //             if ($onlyMyItems) {
-    //                 $displayItems = $displayItems->filter(function ($item) {
-    //                     return (bool) ($item['is_assigned_to_me'] ?? false);
-    //                 })->values();
-    //             }
+                    $installation = $item->installation;
 
-    //             $isOrderAssignedToMe = ((string) $order->assigned_to === $idStr)
-    //                 || (!empty($installerName) && $order->assigned_user_name === $installerName)
-    //                 || $allFormattedItems->contains('is_assigned_to_me', true);
+                    if (!$installation) {
+                        continue;
+                    }
 
-    //             $orderInstallerId = $order->assigned_to
-    //                 ? (is_numeric($order->assigned_to) ? (int) $order->assigned_to : $order->assigned_to)
-    //                 : ($allFormattedItems->firstWhere('assigned_installer_id')['assigned_installer_id'] ?? (is_numeric($idStr) ? (int) $idStr : $idStr));
+                    $currentInstallationStatus = strtolower(
+                        (string) ($installation->status ?? $item->status ?? '')
+                    );
 
-    //             $orderInstallerName = $order->assigned_user_name
-    //                 ?? ($allFormattedItems->firstWhere('assigned_installer_name')['assigned_installer_name'] ?? $installerName);
+                    // Update only pending or already scheduled installations
+                    if (in_array($currentInstallationStatus, ['pending', 'scheduled'], true)) {
+                        $installation->is_scheduled_assigned = 1;
+                        $installation->status = 'scheduled';
+                        $installation->save();
+                    }
+                }
+            }
 
-    //             // Shift text from technician schedule (e.g. "Shift: 9-10 Mar 2026")
-    //             $techSchedule = $order->technicianSchedules?->first();
-    //             $shiftText = null;
-    //             if ($techSchedule) {
-    //                 if (!empty($techSchedule->scheduled_time)) {
-    //                     $shiftText = 'Shift: ' . $techSchedule->scheduled_time;
-    //                 } elseif (!empty($techSchedule->scheduled_date)) {
-    //                     $shiftText = 'Shift: ' . \Carbon\Carbon::parse($techSchedule->scheduled_date)->format('j M Y');
-    //                 }
-    //             }
-    //             if (!$shiftText) {
-    //                 $shiftText = 'Shift: ' . ($order->created_at ? $order->created_at->format('j M Y') : '9-10 Mar 2026');
-    //             }
+            // 8. Format results
+            $formattedOrders = $orders->map(function ($order) use ($idStr, $installerName, $request) {
 
-    //             // Payment Status
-    //             $rawPaymentStatus = $order->payment_status ?: ($order->payment?->payment_status ?: 'paid');
-    //             $paymentStatusFormatted = ucfirst(strtolower(str_replace(['_', '-'], ' ', (string) $rawPaymentStatus)));
-    //             $isPaid = strtolower($rawPaymentStatus) === 'paid';
-    //             $paymentMethod = $order->payment_method ?: ($order->payment?->payment_method ?: 'Card');
+                // Include only installable items with pending or scheduled line-item status
+                $installableItems = $order->items->filter(function ($item) {
+                    return (bool) ($item->is_installable ?? false)
+                        && in_array(
+                            strtolower((string) $item->status),
+                            ['pending', 'scheduled', 'picked'],
+                            true
+                        );
+                });
 
-    //             // Financial calculations
-    //             $subtotal = (float) $allFormattedItems->sum(function ($it) {
-    //                 return (float) ($it['unit_price'] * $it['quantity']);
-    //             });
-    //             $totalAmount = (float) ($order->total_amount ?: $subtotal);
-    //             $currency = $order->payment?->currency ?: 'QAR';
+                $allFormattedItems = $installableItems->map(function ($item) use ($idStr, $installerName, $order) {
+                    $installation = $item->installation;
 
-    //             // Date Formatting: e.g. "Nov 5 | 08:35" and relative "1h 12m ago"
-    //             $orderDateFormatted = $order->created_at ? $order->created_at->format('M j | H:i') : null;
-    //             $timeAgo = $order->created_at ? $order->created_at->diffForHumans() : null;
+                    // Resolve installer ID and name
+                    $itemAssignedTo = $item->assigned_to
+                        ? (string) $item->assigned_to
+                        : null;
 
-    //             // Contact & WhatsApp URL
-    //             $cleanPhone = preg_replace('/[^0-9]/', '', (string) $order->customer_phone);
-    //             $whatsappUrl = $cleanPhone ? "https://wa.me/{$cleanPhone}" : null;
+                    $itemInstallerId = $itemAssignedTo
+                        ? (
+                            is_numeric($itemAssignedTo)
+                            ? (int) $itemAssignedTo
+                            : $itemAssignedTo
+                        )
+                        : (
+                            $order->assigned_to
+                            ? (
+                                is_numeric($order->assigned_to)
+                                ? (int) $order->assigned_to
+                                : $order->assigned_to
+                            )
+                            : (is_numeric($idStr) ? (int) $idStr : $idStr)
+                        );
 
-    //             // Order summary breakdown
-    //             $orderSummary = [
-    //                 'subtotal' => $subtotal,
-    //                 'discount' => 0.00,
-    //                 'shipping' => 0.00,
-    //                 'total' => $totalAmount,
-    //                 'currency' => $currency,
-    //             ];
+                    $itemInstallerName = $item->assigned_user_name
+                        ?: (
+                            $item->assignedUser?->name
+                            ?: ($order->assigned_user_name ?? $installerName)
+                        );
 
-    //             $isOrderFlagged = (bool) (
-    //                 $order->status === 'flagged'
-    //                 || $allFormattedItems->contains('status', 'flagged')
-    //                 || $order->items->contains('is_flagged', true)
-    //             );
+                    if (
+                        !$itemInstallerName
+                        && $itemInstallerId
+                        && class_exists(InstallationLevelController::class)
+                    ) {
+                        $tech = collect(InstallationLevelController::TECHNICIANS)
+                            ->first(function ($t) use ($itemInstallerId) {
+                                return (string) ($t['id'] ?? '') === (string) $itemInstallerId
+                                    || (string) ($t['technician_id'] ?? '') === (string) $itemInstallerId;
+                            });
 
-    //             $flagReason = null;
-    //             if ($isOrderFlagged) {
-    //                 $latestDisc = $order->discrepancies?->sortByDesc('id')->first()
-    //                     ?? OrderItemDiscrepancy::where('order_id', $order->id)->latest()->first();
-    //                 $flagReason = $latestDisc?->issue_type
-    //                     ?: ($order->items->firstWhere('flag_reason', '!=', null)?->flag_reason
-    //                         ?: ($order->flag_reason ?? 'Customer Unavailable'));
-    //             }
+                        if ($tech) {
+                            $itemInstallerName = $tech['name']
+                                ?? ($tech['technician_name'] ?? null);
+                        }
+                    }
 
-    //             $orderData = [
-    //                 'id' => $order->id,
-    //                 'order_number' => $order->order_number,
-    //                 'status' => $order->status,
-    //             ];
+                    if (!$itemInstallerName && $itemInstallerId) {
+                        $itemInstallerName = 'Installer #' . $itemInstallerId;
+                    }
 
-    //             if ($isOrderFlagged) {
-    //                 $orderData['reason'] = $flagReason;
-    //             }
+                    $isAssignedToThisInstaller =
+                        ((string) $item->assigned_to === $idStr)
+                        || (
+                            !empty($installerName)
+                            && $item->assigned_user_name === $installerName
+                        )
+                        || (
+                            empty($item->assigned_to)
+                            && (
+                                (string) $order->assigned_to === $idStr
+                                || (
+                                    !empty($installerName)
+                                    && $order->assigned_user_name === $installerName
+                                )
+                            )
+                        );
 
-    //             $orderData = array_merge($orderData, [
-    //                 // Payment details
-    //                 'payment' => [
-    //                     'payment_status' => $paymentStatusFormatted,
-    //                     'payment_method' => $paymentMethod,
-    //                     'currency' => $currency,
-    //                     'total' => $totalAmount,
-    //                     'paid_amount' => $isPaid ? $totalAmount : (float) ($order->payment?->paid_amount ?? 0),
-    //                 ],
+                    // Installation images
+                    $latestImg = $item->installationImages?->sortByDesc('id')->first()
+                        ?? InstallationImage::where('order_item_id', $item->id)->latest()->first()
+                        ?? ($order->installationImages?->sortByDesc('id')->first());
 
-    //                 // Customer & Contact
-    //                 'customer_name' => $order->customer_name ?? 'Customer',
-    //                 'customer_phone' => $order->customer_phone ?? 'N/A',
-    //                 'delivery_address' => $order->delivery_address ?? 'N/A',
-    //                 'latitude' => 25.286106,
-    //                 'longitude' => 51.534817,
+                    $beforeImage = $latestImg?->before_install_image;
+                    $afterImage = $latestImg?->after_install_image;
 
-    //                 // Delivery receipt (Signed slip / Proof of delivery Optional)
-    //                 'delivery_receipt' => null,
+                    $instImages = is_array($installation?->images)
+                        ? $installation->images
+                        : (json_decode($installation?->images ?? '[]', true) ?: []);
 
-    //                 // Order Summary breakdown (Subtotal, Discount, Shipping, Total)
-    //                 'order_summary' => $orderSummary,
+                    if (!$beforeImage && !empty($instImages[0])) {
+                        $beforeImage = $instImages[0];
+                    }
 
-    //                 'created_at' => $order->created_at?->toIso8601String(),
-    //                 'updated_at' => $order->updated_at?->toIso8601String(),
-    //                 'items' => $displayItems,
-    //             ]);
+                    if (!$afterImage && !empty($instImages[1])) {
+                        $afterImage = $instImages[1];
+                    }
 
-    //             return $orderData;
-    //         })->filter(function ($ord) {
-    //             return count($ord['items']) > 0;
-    //         })->values();
+                    $unitPrice = (float) $item->unit_price;
+                    $qty = (int) $item->quantity;
+                    $sku = $item->product_code
+                        ?: ($item->barcode ?: "SKU-{$item->id}");
 
-    //         return response()->json([
-    //             'status' => 'success',
-    //             'count' => $formattedOrders->count(),
-    //             'data' => $formattedOrders,
-    //         ], 200);
+                    $isInstalled = !empty($afterImage)
+                        || in_array($installation?->status, ['completed', 'installed']);
 
-    //     } catch (Exception $e) {
-    //         Log::error('Error in getScheduledInstallationByInstallerUserId: ' . $e->getMessage(), [
-    //             'installer_userid' => $installer_userid,
-    //             'trace' => $e->getTraceAsString(),
-    //         ]);
+                    // Installation payload
+                    $installationPayload = $installation ? [
+                        'id' => $installation->id,
+                        'order_item_id' => $installation->order_item_id,
+                        'installation_type' => $installation->installation_type,
+                        'installation_level' => $installation->installation_level,
+                        'status' => $isInstalled
+                            ? 'installed'
+                            : ($installation->status ?? ($item->status ?? 'scheduled')),
+                        'notes' => $installation->notes ?? null,
+                        'completed_at' => $installation->completed_at?->toIso8601String(),
 
-    //         return response()->json([
-    //             'status' => 'error',
-    //             'message' => 'Failed to retrieve scheduled installations: ' . $e->getMessage(),
-    //         ], 500);
-    //     }
-    // }
+                        // Read from order_installations table
+                        'is_scheduled_assigned' => (bool) $installation->is_scheduled_assigned,
+
+                        'created_at' => $installation->created_at?->toIso8601String(),
+                        'updated_at' => $installation->updated_at?->toIso8601String(),
+                    ] : null;
+
+                    $itemData = [
+                        'id' => $item->id,
+                        'order_id' => $item->order_id,
+                        'line_item_id' => $item->line_item_id,
+                        'product_name' => $item->product_name,
+                        'sku' => $sku,
+                        'barcode' => $item->barcode,
+                        'image' => $item->image,
+                        'quantity' => $qty,
+                        'unit_price' => $unitPrice,
+                        'total_price' => (float) ($unitPrice * $qty),
+                        'currency' => 'QAR',
+                        'status' => $isInstalled ? 'installed' : $item->status,
+                        'installation_proof_photos' => [
+                            'before_install_image' => $beforeImage,
+                            'after_install_image' => $afterImage,
+                        ],
+                        'is_installed' => $isInstalled,
+                        'is_assigned_to_me' => $isAssignedToThisInstaller,
+                        'assigned_installer_id' => $itemInstallerId,
+                        'assigned_installer_name' => $itemInstallerName,
+                    ];
+
+                    if ($installationPayload !== null) {
+                        $itemData['installation'] = $installationPayload;
+                    }
+
+                    return $itemData;
+                })->values();
+
+                // Optional filter: only items assigned to this installer
+                $onlyMyItems = filter_var(
+                    $request->query('only_my_items', false),
+                    FILTER_VALIDATE_BOOLEAN
+                )
+                    || filter_var(
+                        $request->query('only_assigned_items', false),
+                        FILTER_VALIDATE_BOOLEAN
+                    )
+                    || strtolower((string) $request->query('filter_items', '')) === 'assigned';
+
+                $displayItems = $allFormattedItems;
+
+                if ($onlyMyItems) {
+                    $displayItems = $displayItems->filter(function ($item) {
+                        return (bool) ($item['is_assigned_to_me'] ?? false);
+                    })->values();
+                }
+
+                $isOrderAssignedToMe =
+                    ((string) $order->assigned_to === $idStr)
+                    || (
+                        !empty($installerName)
+                        && $order->assigned_user_name === $installerName
+                    )
+                    || $allFormattedItems->contains('is_assigned_to_me', true);
+
+                $orderInstallerId = $order->assigned_to
+                    ? (
+                        is_numeric($order->assigned_to)
+                        ? (int) $order->assigned_to
+                        : $order->assigned_to
+                    )
+                    : (
+                        $allFormattedItems->firstWhere('assigned_installer_id')['assigned_installer_id']
+                        ?? (is_numeric($idStr) ? (int) $idStr : $idStr)
+                    );
+
+                $orderInstallerName = $order->assigned_user_name
+                    ?? (
+                        $allFormattedItems->firstWhere('assigned_installer_name')['assigned_installer_name']
+                        ?? $installerName
+                    );
+
+                // Technician shift
+                $techSchedule = $order->technicianSchedules?->first();
+                $shiftText = null;
+
+                if ($techSchedule) {
+                    if (!empty($techSchedule->scheduled_time)) {
+                        $shiftText = 'Shift: ' . $techSchedule->scheduled_time;
+                    } elseif (!empty($techSchedule->scheduled_date)) {
+                        $shiftText = 'Shift: ' . \Carbon\Carbon::parse(
+                            $techSchedule->scheduled_date
+                        )->format('j M Y');
+                    }
+                }
+
+                if (!$shiftText) {
+                    $shiftText = 'Shift: ' . (
+                        $order->created_at
+                        ? $order->created_at->format('j M Y')
+                        : '9-10 Mar 2026'
+                    );
+                }
+
+                // Payment status
+                $rawPaymentStatus = $order->payment_status
+                    ?: ($order->payment?->payment_status ?: 'paid');
+
+                $paymentStatusFormatted = ucfirst(
+                    strtolower(str_replace(['_', '-'], ' ', (string) $rawPaymentStatus))
+                );
+
+                $isPaid = strtolower($rawPaymentStatus) === 'paid';
+
+                $paymentMethod = $order->payment_method
+                    ?: ($order->payment?->payment_method ?: 'Card');
+
+                // Financial calculations
+                $subtotal = (float) $allFormattedItems->sum(function ($it) {
+                    return (float) ($it['unit_price'] * $it['quantity']);
+                });
+
+                $totalAmount = (float) ($order->total_amount ?: $subtotal);
+                $currency = $order->payment?->currency ?: 'QAR';
+
+                // Contact details
+                $cleanPhone = preg_replace('/[^0-9]/', '', (string) $order->customer_phone);
+                $whatsappUrl = $cleanPhone
+                    ? "https://wa.me/{$cleanPhone}"
+                    : null;
+
+                // Order summary
+                $orderSummary = [
+                    'subtotal' => $subtotal,
+                    'discount' => 0.00,
+                    'shipping' => 0.00,
+                    'total' => $totalAmount,
+                    'currency' => $currency,
+                ];
+
+                // Flag status
+                $isOrderFlagged = (
+                    $order->status === 'flagged'
+                    || $allFormattedItems->contains('status', 'flagged')
+                    || $order->items->contains('is_flagged', true)
+                );
+
+                $flagReason = null;
+
+                if ($isOrderFlagged) {
+                    $latestDisc = $order->discrepancies?->sortByDesc('id')->first()
+                        ?? OrderItemDiscrepancy::where('order_id', $order->id)->latest()->first();
+
+                    $flagReason = $latestDisc?->issue_type
+                        ?: (
+                            $order->items->firstWhere('flag_reason', '!=', null)?->flag_reason
+                            ?: ($order->flag_reason ?? 'Customer Unavailable')
+                        );
+                }
+
+                $orderData = [
+                    'id' => $order->id,
+                    'order_number' => $order->order_number,
+                    'status' => $order->status,
+                ];
+
+                if ($isOrderFlagged) {
+                    $orderData['reason'] = $flagReason;
+                }
+
+                $orderData = array_merge($orderData, [
+                    'payment' => [
+                        'payment_status' => $paymentStatusFormatted,
+                        'payment_method' => $paymentMethod,
+                        'currency' => $currency,
+                        'total' => $totalAmount,
+                        'paid_amount' => $isPaid
+                            ? $totalAmount
+                            : (float) ($order->payment?->paid_amount ?? 0),
+                    ],
+
+                    'customer_name' => $order->customer_name ?? 'Customer',
+                    'customer_phone' => $order->customer_phone ?? 'N/A',
+                    'delivery_address' => $order->delivery_address ?? 'N/A',
+                    'latitude' => 25.286106,
+                    'longitude' => 51.534817,
+                    'delivery_receipt' => null,
+                    'order_summary' => $orderSummary,
+                    'created_at' => $order->created_at?->toIso8601String(),
+                    'updated_at' => $order->updated_at?->toIso8601String(),
+                    'items' => $displayItems,
+                ]);
+
+                return $orderData;
+            })->filter(function ($ord) {
+                return count($ord['items']) > 0;
+            })->values();
+
+            return response()->json([
+                'status' => 'success',
+                'count' => $formattedOrders->count(),
+                'data' => $formattedOrders,
+            ], 200);
+
+        } catch (Exception $e) {
+            Log::error('Error in getScheduledInstallationByInstallerUserId: ' . $e->getMessage(), [
+                'installer_userid' => $installer_userid,
+                'trace' => $e->getTraceAsString(),
+            ]);
+
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve scheduled installations: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
 
 
     public function installationOrdersPicker(Request $request): JsonResponse
@@ -487,30 +671,30 @@ class ScheduledInstallationMobileController extends Controller
                     })->where('status', '!=', 'cancelled');
                 })
 
-                // Item-level technician schedules
-                ->orWhereHas('items', function ($iq) use ($targetDate) {
+                    // Item-level technician schedules
+                    ->orWhereHas('items', function ($iq) use ($targetDate) {
 
-                    $iq->whereHas('technicianSchedule', function ($tq) use ($targetDate) {
-                        $tq->where(function ($sub) use ($targetDate) {
-                            $sub->whereDate('scheduled_date', $targetDate)
-                                ->orWhereDate('scheduled_at', $targetDate);
-                        })->where('status', '!=', 'cancelled');
-                    })
+                        $iq->whereHas('technicianSchedule', function ($tq) use ($targetDate) {
+                            $tq->where(function ($sub) use ($targetDate) {
+                                $sub->whereDate('scheduled_date', $targetDate)
+                                    ->orWhereDate('scheduled_at', $targetDate);
+                            })->where('status', '!=', 'cancelled');
+                        })
 
-                    ->orWhereHas('technicianSchedules', function ($tq) use ($targetDate) {
-                        $tq->where(function ($sub) use ($targetDate) {
-                            $sub->whereDate('scheduled_date', $targetDate)
-                                ->orWhereDate('scheduled_at', $targetDate);
-                        })->where('status', '!=', 'cancelled');
-                    })
+                            ->orWhereHas('technicianSchedules', function ($tq) use ($targetDate) {
+                                $tq->where(function ($sub) use ($targetDate) {
+                                    $sub->whereDate('scheduled_date', $targetDate)
+                                        ->orWhereDate('scheduled_at', $targetDate);
+                                })->where('status', '!=', 'cancelled');
+                            })
 
-                    ->orWhereHas('installation.technicianSchedule', function ($tq) use ($targetDate) {
-                        $tq->where(function ($sub) use ($targetDate) {
-                            $sub->whereDate('scheduled_date', $targetDate)
-                                ->orWhereDate('scheduled_at', $targetDate);
-                        })->where('status', '!=', 'cancelled');
+                            ->orWhereHas('installation.technicianSchedule', function ($tq) use ($targetDate) {
+                                $tq->where(function ($sub) use ($targetDate) {
+                                    $sub->whereDate('scheduled_date', $targetDate)
+                                        ->orWhereDate('scheduled_at', $targetDate);
+                                })->where('status', '!=', 'cancelled');
+                            });
                     });
-                });
 
                 // Fallback: orders.scheduled_date
                 if (Schema::hasColumn('orders', 'scheduled_date')) {
@@ -671,14 +855,14 @@ class ScheduledInstallationMobileController extends Controller
             }
 
             /*
-            * UPDATE SCHEDULED INSTALLATION STATUS
-            *
-            * order_items.status = scheduled
-            * order_installations.is_scheduled_assigned = 1
-            *
-            * Only update installable items with a valid schedule
-            * matching the requested date.
-            */
+             * UPDATE SCHEDULED INSTALLATION STATUS
+             *
+             * order_items.status = scheduled
+             * order_installations.is_scheduled_assigned = 1
+             *
+             * Only update installable items with a valid schedule
+             * matching the requested date.
+             */
             foreach ($ordersCollection as $order) {
 
                 // Find order-level schedule for target date
@@ -786,14 +970,28 @@ class ScheduledInstallationMobileController extends Controller
 
             // Format orders and return installation items only
             $formattedOrders = $ordersCollection
-                ->map(function (Order $order) use (
-                    $targetDate,
-                    $formatFlagImageUrl
-                ) {
+                ->map(function (Order $order) use ($targetDate, $formatFlagImageUrl) {
 
                     // Find the order-level schedule for the target date
                     $orderSchedule = $order->technicianSchedules->first(
                         function ($schedule) use ($targetDate) {
+                        $scheduleDate = $schedule->scheduled_date
+                            ?? $schedule->scheduled_at;
+
+                        return $scheduleDate &&
+                            Carbon::parse($scheduleDate)->toDateString() === $targetDate &&
+                            $schedule->status !== 'cancelled';
+                    }
+                    );
+
+                    // Format installation items
+                    $installationItems = $order->items
+                        ->map(function (OrderItem $item) use ($targetDate, $orderSchedule, $formatFlagImageUrl) {
+                        $installation = $item->installation;
+
+                        // Find item schedule for target date
+                        $itemSchedule = $item->technicianSchedules->first(
+                            function ($schedule) use ($targetDate) {
                             $scheduleDate = $schedule->scheduled_date
                                 ?? $schedule->scheduled_at;
 
@@ -801,143 +999,122 @@ class ScheduledInstallationMobileController extends Controller
                                 Carbon::parse($scheduleDate)->toDateString() === $targetDate &&
                                 $schedule->status !== 'cancelled';
                         }
-                    );
+                        );
 
-                    // Format installation items
-                    $installationItems = $order->items
-                        ->map(function (OrderItem $item) use (
-                            $targetDate,
-                            $orderSchedule,
-                            $formatFlagImageUrl
-                        ) {
-                            $installation = $item->installation;
+                        // Fallback to single item schedule
+                        if (!$itemSchedule && $item->technicianSchedule) {
+                            $schedule = $item->technicianSchedule;
 
-                            // Find item schedule for target date
-                            $itemSchedule = $item->technicianSchedules->first(
-                                function ($schedule) use ($targetDate) {
-                                    $scheduleDate = $schedule->scheduled_date
-                                        ?? $schedule->scheduled_at;
+                            $scheduleDate = $schedule->scheduled_date
+                                ?? $schedule->scheduled_at;
 
-                                    return $scheduleDate &&
-                                        Carbon::parse($scheduleDate)->toDateString() === $targetDate &&
-                                        $schedule->status !== 'cancelled';
-                                }
-                            );
-
-                            // Fallback to single item schedule
-                            if (!$itemSchedule && $item->technicianSchedule) {
-                                $schedule = $item->technicianSchedule;
-
-                                $scheduleDate = $schedule->scheduled_date
-                                    ?? $schedule->scheduled_at;
-
-                                if (
-                                    $scheduleDate &&
-                                    Carbon::parse($scheduleDate)->toDateString() === $targetDate &&
-                                    $schedule->status !== 'cancelled'
-                                ) {
-                                    $itemSchedule = $schedule;
-                                }
+                            if (
+                                $scheduleDate &&
+                                Carbon::parse($scheduleDate)->toDateString() === $targetDate &&
+                                $schedule->status !== 'cancelled'
+                            ) {
+                                $itemSchedule = $schedule;
                             }
+                        }
 
-                            // Fallback to installation schedule
-                            if (!$itemSchedule && $installation?->technicianSchedule) {
-                                $schedule = $installation->technicianSchedule;
+                        // Fallback to installation schedule
+                        if (!$itemSchedule && $installation?->technicianSchedule) {
+                            $schedule = $installation->technicianSchedule;
 
-                                $scheduleDate = $schedule->scheduled_date
-                                    ?? $schedule->scheduled_at;
+                            $scheduleDate = $schedule->scheduled_date
+                                ?? $schedule->scheduled_at;
 
-                                if (
-                                    $scheduleDate &&
-                                    Carbon::parse($scheduleDate)->toDateString() === $targetDate &&
-                                    $schedule->status !== 'cancelled'
-                                ) {
-                                    $itemSchedule = $schedule;
-                                }
+                            if (
+                                $scheduleDate &&
+                                Carbon::parse($scheduleDate)->toDateString() === $targetDate &&
+                                $schedule->status !== 'cancelled'
+                            ) {
+                                $itemSchedule = $schedule;
                             }
+                        }
 
-                            // Check installable item
-                            $isInstallable = (bool) (
-                                $item->is_installable ||
-                                $installation ||
-                                $item->technicianSchedule ||
-                                $item->technicianSchedules->isNotEmpty()
-                            );
+                        // Check installable item
+                        $isInstallable = (bool) (
+                            $item->is_installable ||
+                            $installation ||
+                            $item->technicianSchedule ||
+                            $item->technicianSchedules->isNotEmpty()
+                        );
 
-                            if (!$isInstallable) {
-                                return null;
-                            }
+                        if (!$isInstallable) {
+                            return null;
+                        }
 
-                            // Use item schedule, falling back to order schedule
-                            $displaySchedule = $itemSchedule ?? $orderSchedule;
+                        // Use item schedule, falling back to order schedule
+                        $displaySchedule = $itemSchedule ?? $orderSchedule;
 
-                            $scheduledDate = $displaySchedule?->scheduled_date
+                        $scheduledDate = $displaySchedule?->scheduled_date
+                            ? Carbon::parse(
+                                $displaySchedule->scheduled_date
+                            )->toDateString()
+                            : (
+                                $displaySchedule?->scheduled_at
                                 ? Carbon::parse(
-                                    $displaySchedule->scheduled_date
+                                    $displaySchedule->scheduled_at
                                 )->toDateString()
-                                : (
-                                    $displaySchedule?->scheduled_at
-                                        ? Carbon::parse(
-                                            $displaySchedule->scheduled_at
-                                        )->toDateString()
-                                        : $targetDate
-                                );
+                                : $targetDate
+                            );
 
-                            // Flag image
-                            $flagImageUrl = null;
+                        // Flag image
+                        $flagImageUrl = null;
 
-                            if ($item->is_flagged) {
-                                $firstFlagImg = $item->flagImages->first();
+                        if ($item->is_flagged) {
+                            $firstFlagImg = $item->flagImages->first();
 
-                                $rawUrl = $firstFlagImg
-                                    ? (
-                                        $firstFlagImg->image_url
-                                        ?? $firstFlagImg->photo_url
-                                    )
-                                    : null;
-
-                                $flagImageUrl = $formatFlagImageUrl($rawUrl);
-                            }
-
-                            // Product tag: return VS only when present
-                            $productTag = collect(
-                                explode(',', $item->product_tags ?? '')
-                            )
-                                ->map(fn ($tag) => trim($tag))
-                                ->contains(
-                                    fn ($tag) => strcasecmp($tag, 'VS') === 0
+                            $rawUrl = $firstFlagImg
+                                ? (
+                                    $firstFlagImg->image_url
+                                    ?? $firstFlagImg->photo_url
                                 )
-                                ? 'VS'
                                 : null;
 
-                            // Return required item fields
-                            return [
-                                'line_item_id' => $item->line_item_id,
-                                'product_id' => $item->product_id,
-                                'product_name' => $item->product_name,
-                                'sku' => $item->sku ?? $item->product_code,
-                                'product_code' => $item->product_code ?? $item->sku,
-                                'barcode' => $item->barcode,
-                                'quantity' => (int) $item->quantity,
-                                'rack' => $item->rack,
-                                'bin' => $item->bin,
+                            $flagImageUrl = $formatFlagImageUrl($rawUrl);
+                        }
 
-                                'imageUrl' => $item->image
-                                    ?? $item->imageUrl
-                                    ?? $item->image_url,
+                        // Product tag: return VS only when present
+                        $productTag = collect(
+                            explode(',', $item->product_tags ?? '')
+                        )
+                            ->map(fn($tag) => trim($tag))
+                            ->contains(
+                                fn($tag) => strcasecmp($tag, 'VS') === 0
+                            )
+                            ? 'VS'
+                            : null;
 
-                                'product_tag' => $productTag,
-                                'status' => $item->status,
-                                'is_assigned' => !is_null($item->assigned_to),
-                                'is_flagged' => (bool) $item->is_flagged,
-                                'flag_reason' => $item->flag_reason,
-                                'flag_image' => $flagImageUrl,
+                        // Return required item fields
+                        return [
+                            'line_item_id' => $item->line_item_id,
+                            'product_id' => $item->product_id,
+                            'product_name' => $item->product_name,
+                            'sku' => $item->sku ?? $item->product_code,
+                            'product_code' => $item->product_code ?? $item->sku,
+                            'barcode' => $item->barcode,
+                            'quantity' => (int) $item->quantity,
+                            'rack' => $item->rack,
+                            'bin' => $item->bin,
 
-                                'scheduled_date' => $scheduledDate,
-                                'start_time' => $displaySchedule?->start_time,
-                                'end_time' => $displaySchedule?->end_time,
-                            ];
-                        })
+                            'imageUrl' => $item->image
+                                ?? $item->imageUrl
+                                ?? $item->image_url,
+
+                            'product_tag' => $productTag,
+                            'status' => $item->status,
+                            'is_assigned' => !is_null($item->assigned_to),
+                            'is_flagged' => (bool) $item->is_flagged,
+                            'flag_reason' => $item->flag_reason,
+                            'flag_image' => $flagImageUrl,
+
+                            'scheduled_date' => $scheduledDate,
+                            'start_time' => $displaySchedule?->start_time,
+                            'end_time' => $displaySchedule?->end_time,
+                        ];
+                    })
                         ->filter()
                         ->values();
 
@@ -948,10 +1125,10 @@ class ScheduledInstallationMobileController extends Controller
                         )->toDateString()
                         : (
                             $orderSchedule?->scheduled_at
-                                ? Carbon::parse(
-                                    $orderSchedule->scheduled_at
-                                )->toDateString()
-                                : $targetDate
+                            ? Carbon::parse(
+                                $orderSchedule->scheduled_at
+                            )->toDateString()
+                            : $targetDate
                         );
 
                     // Return required order fields
@@ -966,7 +1143,7 @@ class ScheduledInstallationMobileController extends Controller
                     ];
                 })
                 // Avoid returning orders with no installation items
-                ->filter(fn ($order) => $order['items_count'] > 0)
+                ->filter(fn($order) => $order['items_count'] > 0)
                 ->values();
 
             // Minimal response structure
@@ -1115,22 +1292,42 @@ class ScheduledInstallationMobileController extends Controller
                     });
             });
 
-            // Optional keyword search
+            // Optional keyword search (supports partial order numbers like "1", "12", "120", "1209")
             if ($request->filled('search')) {
-                $search = trim($request->input('search'));
-                $cleanSearch = trim(ltrim($search, '#'));
-                $ordersQuery->where(function ($q) use ($search, $cleanSearch) {
-                    $q->where('order_number', 'like', "%{$search}%")
-                        ->orWhere('order_number', 'like', "%{$cleanSearch}%")
-                        ->orWhere('customer_name', 'like', "%{$search}%")
-                        ->orWhere('customer_phone', 'like', "%{$search}%")
-                        ->orWhereHas('items', function ($iq) use ($search) {
-                            $iq->where('is_installable', true)
-                                ->where(function ($piq) use ($search) {
-                                    $piq->where('product_name', 'like', "%{$search}%")
-                                        ->orWhere('product_code', 'like', "%{$search}%");
-                                });
-                        });
+                $rawSearch = trim((string) $request->input('search'));
+                $cleanSearch = trim(ltrim($rawSearch, '#'));
+
+                $escapedRaw = addcslashes($rawSearch, '%_\\');
+                $escapedClean = addcslashes($cleanSearch, '%_\\');
+
+                $ordersQuery->where(function ($q) use ($escapedRaw, $escapedClean, $idStr, $installerName) {
+                    $q->where('order_number', 'like', "%{$escapedRaw}%");
+
+                    if ($escapedClean !== '' && $escapedClean !== $escapedRaw) {
+                        $q->orWhere('order_number', 'like', "%{$escapedClean}%");
+                    }
+
+                    $q->orWhere('customer_name', 'like', "%{$escapedRaw}%")
+                        ->orWhere('customer_phone', 'like', "%{$escapedRaw}%");
+
+                    $q->orWhereHas('items', function ($iq) use ($escapedRaw, $escapedClean, $idStr, $installerName) {
+                        $iq->where('is_installable', true)
+                            ->where(function ($sub) use ($idStr, $installerName) {
+                                $sub->where('assigned_to', $idStr);
+                                if (!empty($installerName)) {
+                                    $sub->orWhere('assigned_user_name', $installerName);
+                                }
+                            })
+                            ->where(function ($piq) use ($escapedRaw, $escapedClean) {
+                                $piq->where('product_name', 'like', "%{$escapedRaw}%")
+                                    ->orWhere('product_code', 'like', "%{$escapedRaw}%");
+
+                                if ($escapedClean !== '' && $escapedClean !== $escapedRaw) {
+                                    $piq->orWhere('product_name', 'like', "%{$escapedClean}%")
+                                        ->orWhere('product_code', 'like', "%{$escapedClean}%");
+                                }
+                            });
+                    });
                 });
             }
 
@@ -1226,6 +1423,8 @@ class ScheduledInstallationMobileController extends Controller
                         'customer_name' => $order->customer_name ?? 'N/A',
                         'customer_phone' => $order->customer_phone ?? 'N/A',
                         'delivery_address' => $order->delivery_address ?? 'N/A',
+                        'product_tags' => $item->product_tags ?? null,
+                        'gift_wrap' => $item->gift_wrap ?? null,
                         'installation' => [
                             'id' => $installation?->id,
                             'order_item_id' => $installation?->order_item_id ?? $item->id,
@@ -1282,6 +1481,8 @@ class ScheduledInstallationMobileController extends Controller
                         ];
                     })->values();
 
+                $firstItem = $inProgressItems->first();
+
                 return [
                     'id' => $order->id,
                     'order_id' => $order->id,
@@ -1309,8 +1510,8 @@ class ScheduledInstallationMobileController extends Controller
                     'installation_items' => $mappedItems,
                     'order_installations' => $orderInstallations,
                     'installations' => $orderInstallations,
-                    'product_tags' => $item->product_tags ?? null,
-                    'gift_wrap' => $item->gift_wrap ?? null,
+                    'product_tags' => $firstItem?->product_tags ?? null,
+                    'gift_wrap' => $firstItem?->gift_wrap ?? null,
                 ];
             })->filter(function ($ord) {
                 return $ord['items_count'] > 0;
@@ -1325,8 +1526,6 @@ class ScheduledInstallationMobileController extends Controller
                 'items_count' => count($flattenedItems),
                 'data' => $formattedOrders,
                 'items_list' => $flattenedItems,
-                'product_tags' => $item->product_tags ?? null,
-                'gift_wrap' => $item->gift_wrap ?? null,
             ], 200);
 
         } catch (Exception $e) {
@@ -3043,22 +3242,36 @@ class ScheduledInstallationMobileController extends Controller
                         });
                 });
 
-            // Optional keyword search
+            // Optional keyword search (supports partial order numbers like "1", "12", "120", "1209")
             if ($request->filled('search')) {
-                $search = trim($request->input('search'));
-                $cleanSearch = trim(ltrim($search, '#'));
-                $ordersQuery->where(function ($q) use ($search, $cleanSearch) {
-                    $q->where('order_number', 'like', "%{$search}%")
-                        ->orWhere('order_number', 'like', "%{$cleanSearch}%")
-                        ->orWhere('customer_name', 'like', "%{$search}%")
-                        ->orWhere('customer_phone', 'like', "%{$search}%")
-                        ->orWhereHas('items', function ($iq) use ($search) {
-                            $iq->where('is_installable', true)
-                                ->where(function ($piq) use ($search) {
-                                    $piq->where('product_name', 'like', "%{$search}%")
-                                        ->orWhere('product_code', 'like', "%{$search}%");
-                                });
-                        });
+                $rawSearch = trim((string) $request->input('search'));
+                $cleanSearch = trim(ltrim($rawSearch, '#'));
+
+                $escapedRaw = addcslashes($rawSearch, '%_\\');
+                $escapedClean = addcslashes($cleanSearch, '%_\\');
+
+                $ordersQuery->where(function ($q) use ($escapedRaw, $escapedClean) {
+                    $q->where('order_number', 'like', "%{$escapedRaw}%");
+
+                    if ($escapedClean !== '' && $escapedClean !== $escapedRaw) {
+                        $q->orWhere('order_number', 'like', "%{$escapedClean}%");
+                    }
+
+                    $q->orWhere('customer_name', 'like', "%{$escapedRaw}%")
+                        ->orWhere('customer_phone', 'like', "%{$escapedRaw}%");
+
+                    $q->orWhereHas('items', function ($iq) use ($escapedRaw, $escapedClean) {
+                        $iq->where('is_installable', true)
+                            ->where(function ($piq) use ($escapedRaw, $escapedClean) {
+                                $piq->where('product_name', 'like', "%{$escapedRaw}%")
+                                    ->orWhere('product_code', 'like', "%{$escapedRaw}%");
+
+                                if ($escapedClean !== '' && $escapedClean !== $escapedRaw) {
+                                    $piq->orWhere('product_name', 'like', "%{$escapedClean}%")
+                                        ->orWhere('product_code', 'like', "%{$escapedClean}%");
+                                }
+                            });
+                    });
                 });
             }
 
@@ -3859,7 +4072,8 @@ class ScheduledInstallationMobileController extends Controller
                     // Safe item status update
                     try {
                         $item->update(['status' => 'delivered']);
-                    } catch (\Throwable $e) {}
+                    } catch (\Throwable $e) {
+                    }
                 }
 
                 // 4. Update technician_scheduled if present

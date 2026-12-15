@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\Validator;
 
 class PackerManagementController extends Controller
 {
-        protected ShopifyService $shopifyService;
+    protected ShopifyService $shopifyService;
 
     public function __construct(ShopifyService $shopifyService)
     {
@@ -123,7 +123,9 @@ class PackerManagementController extends Controller
     //         'data' => $formattedOrders,
     //     ]);
     // }
-    
+
+
+
 
 
     public function getPickedOrdersForPacker(Request $request, $userId = null)
@@ -131,6 +133,7 @@ class PackerManagementController extends Controller
         // Local database only - no Shopify sync.
         // No user ID required.
         // Include picked and partially picked orders.
+
         $query = Order::query()
             ->with([
                 'items',
@@ -146,7 +149,7 @@ class PackerManagementController extends Controller
                 'packerAssignment',
                 'logs.user',
             ])
-    
+
             /*
             |--------------------------------------------------------------------------
             | Order Status Filter
@@ -157,7 +160,7 @@ class PackerManagementController extends Controller
                 'partially_picked',
                 'partialy_picked',
             ])
-    
+
             /*
             |--------------------------------------------------------------------------
             | At Least One Item Needs Packer Verification
@@ -169,7 +172,7 @@ class PackerManagementController extends Controller
                         ->orWhereNull('is_packer_verified');
                 });
             })
-    
+
             /*
             |--------------------------------------------------------------------------
             | Order Must Not Be Assigned To A Packer
@@ -183,7 +186,7 @@ class PackerManagementController extends Controller
                 $q->whereNull('packed_user_name')
                     ->orWhere('packed_user_name', '');
             })
-    
+
             /*
             |--------------------------------------------------------------------------
             | Exclude Orders With An Assigned Packer Assignment
@@ -193,7 +196,7 @@ class PackerManagementController extends Controller
                 $q->whereNotNull('packer_assigned_user_id')
                     ->where('packer_assigned_user_id', '!=', '');
             })
-    
+
             /*
             |--------------------------------------------------------------------------
             | Exclude Orders If Any Item Is Already Assigned To A Packer
@@ -210,25 +213,22 @@ class PackerManagementController extends Controller
                     });
                 });
             });
-    
+
         /*
         |--------------------------------------------------------------------------
-        | Search
+        | Search By Order Number Only (Minimum 2 Characters)
         |--------------------------------------------------------------------------
         */
         if ($request->filled('search')) {
+
             $search = trim($request->query('search'));
-    
-            $query->where(function ($q) use ($search) {
-                $q->where('order_number', 'like', "%{$search}%")
-                    ->orWhere('customer_name', 'like', "%{$search}%")
-                    ->orWhere('customer_phone', 'like', "%{$search}%")
-                    ->orWhere('email', 'like', "%{$search}%")
-                    ->orWhere('assigned_user_name', 'like', "%{$search}%")
-                    ->orWhere('packed_user_name', 'like', "%{$search}%");
-            });
+
+            // Apply search only when at least 2 characters are entered
+            if (strlen($search) >= 2) {
+                $query->where('order_number', 'like', "%{$search}%");
+            }
         }
-    
+
         /*
         |--------------------------------------------------------------------------
         | Pagination
@@ -238,125 +238,126 @@ class PackerManagementController extends Controller
             ->orderByDesc('updated_at')
             ->orderByDesc('created_at')
             ->paginate(15);
-    
+
         /*
         |--------------------------------------------------------------------------
         | Format Response
         |--------------------------------------------------------------------------
         */
         $orders->getCollection()->transform(function ($order) {
-    
+
             $isOrderCancelled = $order->status === 'cancelled'
                 || $order->shopify_status === 'cancelled'
                 || !empty($order->cancelled_at);
-    
+
             $hasCancelledItems = $order->items->contains(function ($item) {
                 return $item->status === 'cancelled';
             });
-    
+
             $cancellationStatus = $isOrderCancelled
                 ? 'cancelled'
                 : ($hasCancelledItems ? 'partially_cancelled' : null);
-    
+
             $hasInstallation = $order->items->contains(function ($item) {
                 return (bool) $item->is_installable;
             });
-    
+
             return [
                 'order_number' => $order->order_number,
-    
+
                 'created_at' => $order->created_at
                     ? $order->created_at->toIso8601String()
                     : null,
-    
+
                 'status' => $order->status,
-    
+
                 'cancelletion_status' => $cancellationStatus,
-    
+
                 'is_installation' => (bool) $hasInstallation,
-    
-               'product_tag' => $order->items->contains(function ($item) {
-                            return collect(explode(',', $item->product_tags ?? ''))
-                                ->map(fn ($tag) => trim($tag))
-                                ->contains(fn ($tag) => strcasecmp($tag, 'VS') === 0);
-                        }) ? 'VS' : $order->product_tag,
-    
+
+                'product_tag' => $order->items->contains(function ($item) {
+                    return collect(explode(',', $item->product_tags ?? ''))
+                        ->map(fn($tag) => trim($tag))
+                        ->contains(fn($tag) => strcasecmp($tag, 'VS') === 0);
+                }) ? 'VS' : $order->product_tag,
+
                 'customer_name' => $order->customer_name,
-    
+
                 'email' => $order->email,
-    
+
                 'phone' => $order->customer_phone ?? $order->phone,
-    
+
                 'shipping_address' => $order->shipping_address,
-    
+
                 'customer_notes' => $order->notes,
-    
+
                 'packer_assignment' => $order->packerAssignment ? [
                     'id' => $order->packerAssignment->id,
-    
+
                     'order_id' => $order->packerAssignment->order_id,
-    
+
                     'packer_assigned_user_id' =>
                         $order->packerAssignment->packer_assigned_user_id
-                            ? (int) $order->packerAssignment->packer_assigned_user_id
-                            : null,
-    
+                        ? (int) $order->packerAssignment->packer_assigned_user_id
+                        : null,
+
                     'packer_assigned_user_name' =>
                         $order->packerAssignment->packer_assigned_user_name,
-    
+
                     'assigned_at' => $order->packerAssignment->assigned_at
                         ? $order->packerAssignment->assigned_at->toIso8601String()
                         : null,
                 ] : null,
-    
+
                 'items' => $order->items->map(function ($item) {
-    
+
                     $itemCancellationStatus = $item->status === 'cancelled'
                         ? 'cancelled'
                         : null;
-    
+
                     return [
                         'line_item_id' => $item->line_item_id,
-    
+
                         'product_name' => $item->product_name,
-    
+
                         'sku' => $item->sku ?? $item->product_code,
-    
+
                         'barcode' => $item->barcode,
-    
+
                         'quantity' => (int) $item->quantity,
-    
+
                         'unit_price' => $item->unit_price,
-    
+
                         'imageUrl' => $item->imageUrl
                             ?? $item->image_url
                             ?? $item->image,
-                         'product_tag' => collect(explode(',', $item->product_tags ?? ''))
-                                                            ->map(fn($tag) => trim($tag))
-                                                            ->contains('VS') ? 'VS' : null,
-    
+
+                        'product_tag' => collect(explode(',', $item->product_tags ?? ''))
+                            ->map(fn($tag) => trim($tag))
+                            ->contains('VS') ? 'VS' : null,
+
                         'status' => $item->status,
-    
+
                         'cancelletion_status' => $itemCancellationStatus,
-    
+
                         'is_installation' => (bool) $item->is_installable,
-    
+
                         'is_assigned' => !is_null($item->assigned_to),
-    
+
                         'is_flagged' => (bool) $item->is_flagged,
-    
+
                         'flag_reason' => $item->flag_reason,
-    
+
                         'gift_wrap' => $item->gift_wrap,
-    
+
                         'gift_message' => $item->gift_message,
-    
+
                         'is_packer_verified' => (bool) $item->is_packer_verified,
                     ];
                 })->values(),
             ];
         });
-    
+
         /*
         |--------------------------------------------------------------------------
         | JSON Response
@@ -364,19 +365,22 @@ class PackerManagementController extends Controller
         */
         return response()->json([
             'success' => true,
-    
+
             'message' => 'Unassigned picked and partially picked orders retrieved successfully.',
-    
+
             'data' => $orders->items(),
-    
+
             'pagination' => [
                 'current_page' => $orders->currentPage(),
                 'per_page' => $orders->perPage(),
                 'total' => $orders->total(),
+                'last_page' => $orders->lastPage(),
                 'has_more_pages' => $orders->hasMorePages(),
             ],
         ]);
     }
+
+
 
     /**
      * Get packed status orders for packer.
@@ -419,33 +423,33 @@ class PackerManagementController extends Controller
             // Filter orders packed by specific user ID/name or containing items packed by specific user ID
             $query->where(function ($q) use ($idStr) {
                 $q->where('packed_by', $idStr)
-                  ->orWhere('packed_user_name', $idStr)
-                  ->orWhereHas('items', function ($sub) use ($idStr) {
-                      $sub->where('packed_by', $idStr)
-                          ->orWhere('packed_user_name', $idStr);
-                  });
+                    ->orWhere('packed_user_name', $idStr)
+                    ->orWhereHas('items', function ($sub) use ($idStr) {
+                        $sub->where('packed_by', $idStr)
+                            ->orWhere('packed_user_name', $idStr);
+                    });
             });
         } else {
             // Return all orders that have status 'packed' or have items packed
             $query->where(function ($q) {
                 $q->where('status', 'packed')
-                  ->orWhereHas('items', function ($sub) {
-                      $sub->where('status', 'packed');
-                  });
+                    ->orWhereHas('items', function ($sub) {
+                        $sub->where('status', 'packed');
+                    });
             });
         }
 
         $orders = $query->orderBy('updated_at', 'desc')
-                        ->orderBy('created_at', 'desc')
-                        ->get();
+            ->orderBy('created_at', 'desc')
+            ->get();
 
         $formattedOrders = $orders->map(function ($order) {
             return $this->formatOrderDetails($order, 'packed');
         })
-        ->filter(function ($order) {
-            return !empty($order['items']) || $order['status'] === 'packed';
-        })
-        ->values();
+            ->filter(function ($order) {
+                return !empty($order['items']) || $order['status'] === 'packed';
+            })
+            ->values();
 
         return response()->json([
             'success' => true,
@@ -463,7 +467,7 @@ class PackerManagementController extends Controller
     public function apiPackerOrdersById(Request $request, $id)
     {
         $packerId = trim((string) $id);
-    
+
         if ($packerId === '') {
             $packerId = trim((string) (
                 $request->query('user_id')
@@ -472,7 +476,7 @@ class PackerManagementController extends Controller
                 ?? ''
             ));
         }
-    
+
         if ($packerId === '') {
             return response()->json([
                 'success' => false,
@@ -481,51 +485,71 @@ class PackerManagementController extends Controller
                 'data' => [],
             ], 422);
         }
-    
+
         $query = Order::with([
-                'items',
-                'items.assignedUser',
-                'items.pickedUser',
-                'items.packedUser',
-                'items.deliveredUser',
-                'items.packerVerifiedUser',
-                'assignedUser',
-                'pickedUser',
-                'packedUser',
-                'deliveredUser',
-                'packerAssignment',
-                'logs.user',
-            ])->whereIn('status', [
-                'packing',
-                'picked',
-                'partially_picked',
-                'partialy_picked',
-            ])->where('packed_by', $packerId);
-    
+            'items',
+            'items.assignedUser',
+            'items.pickedUser',
+            'items.packedUser',
+            'items.deliveredUser',
+            'items.packerVerifiedUser',
+            'assignedUser',
+            'pickedUser',
+            'packedUser',
+            'deliveredUser',
+            'packerAssignment',
+            'logs.user',
+        ])->whereIn('status', [
+                    'packing',
+                    'picked',
+                    'partially_picked',
+                    'partialy_picked',
+                ])->where('packed_by', $packerId);
+
+        // Search strictly by order_number (supports partial searches like "1", "12", "120", "1190")
+        $search = trim((string) (
+            $request->input('search') ?? $request->query('search', '')
+        ));
+
+        if ($search !== '') {
+            $cleanSearch = trim(ltrim($search, '#'));
+
+            $escapedRaw = addcslashes($search, '%_\\');
+            $escapedClean = addcslashes($cleanSearch, '%_\\');
+
+            $query->where(function ($q) use ($escapedRaw, $escapedClean) {
+                $q->where('order_number', 'like', "%{$escapedRaw}%");
+
+                if ($escapedClean !== '' && $escapedClean !== $escapedRaw) {
+                    $q->orWhere('order_number', 'like', "%{$escapedClean}%");
+                }
+            });
+        }
+
         $perPage = max(1, min((int) $request->query('per_page', 15), 100));
-    
+
         $orders = $query
             ->orderByDesc('updated_at')
             ->orderByDesc('created_at')
             ->paginate($perPage);
-    
+
         $orders->getCollection()->transform(function ($order) {
             $isOrderCancelled = $order->status === 'cancelled'
                 || $order->shopify_status === 'cancelled'
                 || !empty($order->cancelled_at);
-    
+
             $hasCancelledItems = $order->items->contains(
-                fn ($item) => $item->status === 'cancelled'
+                fn($item) => $item->status === 'cancelled'
             );
-    
+
             $cancellationStatus = $isOrderCancelled
                 ? 'cancelled'
                 : ($hasCancelledItems ? 'partially_cancelled' : null);
-    
+
             $hasInstallation = $order->items->contains(
-                fn ($item) => (bool) $item->is_installable
+                fn($item) => (bool) $item->is_installable
             );
-    
+
             return [
                 'order_number' => $order->order_number,
                 'status' => $order->status,
@@ -537,9 +561,9 @@ class PackerManagementController extends Controller
                         ->contains('VS');
                 }) ? 'VS' : null,
                 'customer_notes' => $order->notes,
-    
+
                 'created_at' => $order->created_at?->toIso8601String(),
-    
+
                 'customer' => [
                     'name' => $order->customer_name ?? 'N/A',
                     'phone' => $order->customer_phone ?? $order->phone ?? 'N/A',
@@ -547,7 +571,7 @@ class PackerManagementController extends Controller
                         ?? $order->shipping_address
                         ?? 'N/A',
                 ],
-    
+
                 'packer_assignment' => $order->packerAssignment ? [
                     'id' => $order->packerAssignment->id,
                     'order_id' => $order->packerAssignment->order_id,
@@ -559,27 +583,27 @@ class PackerManagementController extends Controller
                         ? $order->packerAssignment->assigned_at->toIso8601String()
                         : null,
                 ] : null,
-    
+
                 'items' => $order->items->map(function ($item) {
                     return [
                         'line_item_id' => is_numeric($item->line_item_id)
                             ? (int) $item->line_item_id
                             : $item->line_item_id,
-    
+
                         'product_name' => $item->product_name,
                         'image_url' => $item->imageUrl
                             ?? $item->image_url
                             ?? $item->image
                             ?? null,
-    
+
                         'barcode' => $item->barcode,
                         'sku' => $item->sku ?? $item->product_code,
                         'product_code' => $item->product_code ?? $item->sku,
                         'quantity' => (int) $item->quantity,
                         'status' => $item->status,
                         'product_tag' => collect(explode(',', $item->product_tags ?? ''))
-                                        ->map(fn($tag) => trim($tag))
-                                        ->contains('VS') ? 'VS' : null,
+                            ->map(fn($tag) => trim($tag))
+                            ->contains('VS') ? 'VS' : null,
                         'cancelletion_status' => $item->status === 'cancelled'
                             ? 'cancelled'
                             : null,
@@ -593,7 +617,7 @@ class PackerManagementController extends Controller
                 })->values(),
             ];
         });
-    
+
         return response()->json([
             'success' => true,
             'count' => $orders->total(),
@@ -614,7 +638,7 @@ class PackerManagementController extends Controller
      * Route: GET /api/orders/packed-completed/{id?}
      * Route: GET /api/orders/packer/complete/{id?}
      */
-  
+
 
 
     public function apiPackerOrdersComplete(Request $request, $id = null)
@@ -653,22 +677,22 @@ class PackerManagementController extends Controller
 
                         // Packer information stored in order_items.
                         ->orWhereHas('items', function ($itemQuery) use ($cleanId) {
-                            $itemQuery->where(function ($subQuery) use ($cleanId) {
-                                $subQuery->where('packed_by', $cleanId)
-                                    ->orWhere('packer_verified_by', $cleanId);
-                            });
+                        $itemQuery->where(function ($subQuery) use ($cleanId) {
+                            $subQuery->where('packed_by', $cleanId)
+                                ->orWhere('packer_verified_by', $cleanId);
                         });
+                    });
                 })
                 ->where(function ($q) {
                     // Include ready-to-assign orders or orders containing
                     // packed/delivered items.
                     $q->where('status', 'ready_to_assign')
                         ->orWhereHas('items', function ($itemQuery) {
-                            $itemQuery->whereIn('status', [
-                                'packed',
-                                'delivered',
-                            ]);
-                        });
+                        $itemQuery->whereIn('status', [
+                            'packed',
+                            'delivered',
+                        ]);
+                    });
                 });
 
             // Pagination.
@@ -717,7 +741,7 @@ class PackerManagementController extends Controller
                     return collect(
                         explode(',', (string) ($item->product_tags ?? ''))
                     )
-                        ->map(fn ($tag) => strtoupper(trim($tag)))
+                        ->map(fn($tag) => strtoupper(trim($tag)))
                         ->contains('VS');
                 });
 
@@ -745,10 +769,10 @@ class PackerManagementController extends Controller
                     'items' => $items->map(function ($item) {
                         $itemTags = collect(
                             explode(',', (string) ($item->product_tags ?? ''))
-                        )->map(fn ($tag) => trim($tag));
+                        )->map(fn($tag) => trim($tag));
 
                         $isVS = $itemTags->contains(
-                            fn ($tag) => strcasecmp($tag, 'VS') === 0
+                            fn($tag) => strcasecmp($tag, 'VS') === 0
                         );
 
                         $itemStatus = strtolower(
@@ -827,8 +851,8 @@ class PackerManagementController extends Controller
     }
 
 
-    
-    
+
+
 
     public function assignPacker(Request $request)
     {
@@ -878,8 +902,8 @@ class PackerManagementController extends Controller
 
         $isVsItem = function ($item) {
             return collect(explode(',', (string) ($item->product_tags ?? '')))
-                ->map(fn ($tag) => trim($tag))
-                ->contains(fn ($tag) => strcasecmp($tag, 'VS') === 0);
+                ->map(fn($tag) => trim($tag))
+                ->contains(fn($tag) => strcasecmp($tag, 'VS') === 0);
         };
 
         $isInstallationItem = function ($item) {
@@ -887,10 +911,7 @@ class PackerManagementController extends Controller
                 || (bool) ($item->is_installation ?? false);
         };
 
-        $unpickedRegularItems = $order->items->filter(function ($item) use (
-            $isVsItem,
-            $isInstallationItem
-        ) {
+        $unpickedRegularItems = $order->items->filter(function ($item) use ($isVsItem, $isInstallationItem) {
             $status = strtolower(trim((string) $item->status));
 
             // Already picked or processed items are valid.
@@ -920,10 +941,7 @@ class PackerManagementController extends Controller
         });
 
         $hasAllowedUnpickedItems = $unpickedItems->isNotEmpty()
-            && $unpickedItems->every(function ($item) use (
-                $isVsItem,
-                $isInstallationItem
-            ) {
+            && $unpickedItems->every(function ($item) use ($isVsItem, $isInstallationItem) {
                 return $isVsItem($item) || $isInstallationItem($item);
             });
 
@@ -946,10 +964,7 @@ class PackerManagementController extends Controller
                 'unpicked_regular_items_count' => $unpickedRegularItems->count(),
                 'total_items_count' => $order->items->count(),
 
-                'unpicked_items' => $unpickedItems->map(function ($item) use (
-                    $isVsItem,
-                    $isInstallationItem
-                ) {
+                'unpicked_items' => $unpickedItems->map(function ($item) use ($isVsItem, $isInstallationItem) {
                     return [
                         'item_id' => $item->id,
                         'line_item_id' => $item->line_item_id,
@@ -988,12 +1003,12 @@ class PackerManagementController extends Controller
             ? $user->name
             : (
                 $dbUser
-                    ? $dbUser->name
-                    : (
-                        $request->input('packer_assigned_user_name')
-                        ?? $request->input('user_name')
-                        ?? 'Packer User'
-                    )
+                ? $dbUser->name
+                : (
+                    $request->input('packer_assigned_user_name')
+                    ?? $request->input('user_name')
+                    ?? 'Packer User'
+                )
             );
 
         /*
@@ -1005,13 +1020,7 @@ class PackerManagementController extends Controller
         // Capture the existing status BEFORE changing it.
         $oldStatus = $order->status;
 
-        return DB::transaction(function () use (
-            $order,
-            $validUserId,
-            $userName,
-            $request,
-            $oldStatus
-        ) {
+        return DB::transaction(function () use ($order, $validUserId, $userName, $request, $oldStatus) {
             $assignment = OrderPackerAssigned::updateOrCreate(
                 ['order_id' => $order->id],
                 [
@@ -1207,8 +1216,8 @@ class PackerManagementController extends Controller
         } else {
             $itemQuery->where(function ($q) use ($scannedBarcode) {
                 $q->where('barcode', $scannedBarcode)
-                  ->orWhere('line_item_id', $scannedBarcode)
-                  ->orWhere('product_name', 'like', "%{$scannedBarcode}%");
+                    ->orWhere('line_item_id', $scannedBarcode)
+                    ->orWhere('product_name', 'like', "%{$scannedBarcode}%");
             });
         }
 
@@ -1301,17 +1310,17 @@ class PackerManagementController extends Controller
     public function completePacking(Request $request)
     {
         $validator = Validator::make($request->all(), [
-            'order_id'  => 'required',
+            'order_id' => 'required',
             'bag_count' => 'required|integer|min:1',
-            'user_id'   => 'nullable',
+            'user_id' => 'nullable',
             'user_name' => 'nullable|string',
-            'notes'     => 'nullable|string',
+            'notes' => 'nullable|string',
         ]);
 
         if ($validator->fails()) {
             return response()->json([
                 'success' => false,
-                'errors'  => $validator->errors(),
+                'errors' => $validator->errors(),
             ], 422);
         }
 
@@ -1339,10 +1348,10 @@ class PackerManagementController extends Controller
         $isSpecialItem = function ($item) {
             $tags = collect(
                 explode(',', (string) ($item->product_tags ?? ''))
-            )->map(fn ($tag) => trim($tag));
+            )->map(fn($tag) => trim($tag));
 
             $isVsItem = $tags->contains(
-                fn ($tag) => strcasecmp($tag, 'VS') === 0
+                fn($tag) => strcasecmp($tag, 'VS') === 0
             );
 
             $isInstallationItem =
@@ -1366,11 +1375,11 @@ class PackerManagementController extends Controller
                 'total_items_count' => $order->items->count(),
                 'unverified_items' => $unverifiedItems->map(function ($item) {
                     return [
-                        'item_id'            => $item->id,
-                        'line_item_id'       => $item->line_item_id,
-                        'product_name'       => $item->product_name,
-                        'barcode'            => $item->barcode,
-                        'is_packer_verified'  => (bool) $item->is_packer_verified,
+                        'item_id' => $item->id,
+                        'line_item_id' => $item->line_item_id,
+                        'product_name' => $item->product_name,
+                        'barcode' => $item->barcode,
+                        'is_packer_verified' => (bool) $item->is_packer_verified,
                     ];
                 })->values(),
             ], 400);
@@ -1395,14 +1404,7 @@ class PackerManagementController extends Controller
                 ? $dbUser->name
                 : ($request->input('user_name') ?? 'Packer User'));
 
-        return DB::transaction(function () use (
-            $order,
-            $bagCount,
-            $validUserId,
-            $userName,
-            $request,
-            $isSpecialItem
-        ) {
+        return DB::transaction(function () use ($order, $bagCount, $validUserId, $userName, $request, $isSpecialItem) {
             $oldOrderStatus = $order->status;
             $packedAt = now();
             $hasNormalItems = false;
@@ -1414,10 +1416,10 @@ class PackerManagementController extends Controller
 
                 // Every item becomes packed.
                 $item->update([
-                    'status'           => 'packed',
-                    'packed_by'        => $validUserId,
+                    'status' => 'packed',
+                    'packed_by' => $validUserId,
                     'packed_user_name' => $userName,
-                    'packed_at'        => $packedAt,
+                    'packed_at' => $packedAt,
                 ]);
             }
 
@@ -1427,21 +1429,21 @@ class PackerManagementController extends Controller
                 : 'ready_to_assign';
 
             $order->update([
-                'status'           => $newOrderStatus,
-                'bag_count'        => $bagCount,
-                'packed_by'        => $validUserId,
+                'status' => $newOrderStatus,
+                'bag_count' => $bagCount,
+                'packed_by' => $validUserId,
                 'packed_user_name' => $userName,
-                'packed_at'        => $packedAt,
+                'packed_at' => $packedAt,
             ]);
 
             $log = OrderStatusLog::create([
-                'order_id'   => $order->id,
-                'user_id'    => $validUserId,
-                'user_name'  => $userName,
-                'action'     => 'order_packed',
+                'order_id' => $order->id,
+                'user_id' => $validUserId,
+                'user_name' => $userName,
+                'action' => 'order_packed',
                 'old_status' => $oldOrderStatus,
                 'new_status' => $newOrderStatus,
-                'notes'      => $request->input(
+                'notes' => $request->input(
                     'notes',
                     "Order packed into {$bagCount} bag(s) by packer {$userName}"
                 ),
@@ -1457,8 +1459,8 @@ class PackerManagementController extends Controller
                     ]),
                     'bag_count' => $bagCount,
                     'packed_by' => [
-                        'id'        => $validUserId,
-                        'name'      => $userName,
+                        'id' => $validUserId,
+                        'name' => $userName,
                         'packed_at' => $order->packed_at
                             ? $order->packed_at->toIso8601String()
                             : null,
@@ -1528,7 +1530,7 @@ class PackerManagementController extends Controller
             return null;
         })->filter()->unique('name')->values();
 
-                return [
+        return [
             'order_id' => $order->id,
             'order_number' => $order->order_number,
             'status' => $order->status,
@@ -1704,40 +1706,40 @@ class PackerManagementController extends Controller
     public function assignPackerWithItems(Request $request)
     {
         $validator = Validator::make($request->all(), [
-            'order_id'    => 'required',
+            'order_id' => 'required',
             'order_items' => 'nullable|array',
-            'packer_id'   => 'nullable',
+            'packer_id' => 'nullable',
             'packer_name' => 'nullable|string',
         ]);
-    
+
         if ($validator->fails()) {
             return response()->json([
                 'success' => false,
                 'errors' => $validator->errors(),
             ], 422);
         }
-    
+
         /*
         |--------------------------------------------------------------------------
         | Packer Details
         |--------------------------------------------------------------------------
         */
         $authUser = Auth::user();
-    
+
         $globalUserId = $request->input('packer_id');
-    
+
         if ($globalUserId && is_numeric($globalUserId)) {
             $globalUserId = (int) $globalUserId;
         }
-    
+
         $dbUser = $globalUserId
             ? \App\Models\User::find($globalUserId)
             : null;
-    
+
         $globalUserName = $request->input('packer_name')
             ?? ($dbUser ? $dbUser->name : null)
             ?? ($authUser ? $authUser->name : null);
-    
+
         /*
         |--------------------------------------------------------------------------
         | Packer ID / Name Validation
@@ -1749,14 +1751,9 @@ class PackerManagementController extends Controller
                 'message' => 'Packer identification required. Please pass packer_id or packer_name.',
             ], 422);
         }
-    
-        return DB::transaction(function () use (
-            $request,
-            $authUser,
-            $globalUserId,
-            $globalUserName
-        ) {
-    
+
+        return DB::transaction(function () use ($request, $authUser, $globalUserId, $globalUserName) {
+
             /*
             |--------------------------------------------------------------------------
             | Build Order Payload
@@ -1764,97 +1761,94 @@ class PackerManagementController extends Controller
             */
             $ordersPayload = [
                 [
-                    'order_id'    => $request->input('order_id'),
+                    'order_id' => $request->input('order_id'),
                     'order_items' => $request->input('order_items', []),
-                    'packer_id'   => $request->input('packer_id'),
+                    'packer_id' => $request->input('packer_id'),
                     'packer_name' => $request->input('packer_name'),
                 ]
             ];
-    
+
             $processedOrders = [];
             $totalAssignedItemsCount = 0;
-    
+
             /*
             |--------------------------------------------------------------------------
             | Process Order
             |--------------------------------------------------------------------------
             */
             foreach ($ordersPayload as $orderEntry) {
-    
+
                 $orderIdRaw = trim(
                     (string) ($orderEntry['order_id'] ?? '')
                 );
-    
+
                 if (empty($orderIdRaw)) {
                     continue;
                 }
-    
+
                 /*
                 |--------------------------------------------------------------------------
                 | Resolve Packer
                 |--------------------------------------------------------------------------
                 */
                 $entryUserId = $orderEntry['packer_id'] ?? $globalUserId;
-    
+
                 if ($entryUserId && is_numeric($entryUserId)) {
                     $entryUserId = (int) $entryUserId;
                 }
-    
+
                 $entryDbUser = $entryUserId
                     ? \App\Models\User::find($entryUserId)
                     : null;
-    
+
                 $entryUserName = $orderEntry['packer_name']
                     ?? ($entryDbUser ? $entryDbUser->name : null)
                     ?? $globalUserName;
-    
+
                 if (!$entryUserName) {
                     $entryUserName = 'Packer User';
                 }
-    
+
                 /*
                 |--------------------------------------------------------------------------
                 | Find Order
                 |--------------------------------------------------------------------------
                 */
                 $cleanOrderId = ltrim($orderIdRaw, '#');
-    
+
                 $order = Order::with('items')
                     ->where(function ($q) use ($orderIdRaw, $cleanOrderId) {
-    
+
                         $q->where('id', $orderIdRaw)
                             ->orWhere('order_number', $orderIdRaw)
                             ->orWhere('order_number', $cleanOrderId)
                             ->orWhere('order_number', '#' . $cleanOrderId);
                     })
                     ->first();
-    
+
                 /*
                 |--------------------------------------------------------------------------
                 | Try Shopify Sync If Order Not Found
                 |--------------------------------------------------------------------------
                 */
                 if (!$order) {
-    
+
                     try {
-    
+
                         $this->shopifyService->syncOrdersToDatabase();
-    
+
                         $order = Order::with('items')
-                            ->where(function ($q) use (
-                                $orderIdRaw,
-                                $cleanOrderId
-                            ) {
-    
+                            ->where(function ($q) use ($orderIdRaw, $cleanOrderId) {
+
                                 $q->where('id', $orderIdRaw)
                                     ->orWhere('order_number', $orderIdRaw)
                                     ->orWhere('order_number', $cleanOrderId)
                                     ->orWhere('order_number', '#' . $cleanOrderId);
                             })
                             ->first();
-    
+
                     } catch (\Exception $e) {
-    
+
                         \Log::warning(
                             'Shopify sync failed while assigning packer',
                             [
@@ -1864,20 +1858,20 @@ class PackerManagementController extends Controller
                         );
                     }
                 }
-    
+
                 /*
                 |--------------------------------------------------------------------------
                 | Order Not Found
                 |--------------------------------------------------------------------------
                 */
                 if (!$order) {
-    
+
                     return response()->json([
                         'success' => false,
                         'message' => "Order '{$orderIdRaw}' not found in system.",
                     ], 404);
                 }
-    
+
                 /*
                 |--------------------------------------------------------------------------
                 | Get Order Items Input
@@ -1896,11 +1890,11 @@ class PackerManagementController extends Controller
                 |
                 */
                 $itemsInput = $orderEntry['order_items'] ?? [];
-    
+
                 if (!is_array($itemsInput)) {
                     $itemsInput = [$itemsInput];
                 }
-    
+
                 /*
                 |--------------------------------------------------------------------------
                 | Clean Item IDs
@@ -1911,7 +1905,7 @@ class PackerManagementController extends Controller
                         return $value !== null && $value !== '';
                     })
                     ->map(function ($value) {
-    
+
                         /*
                         | Handle values such as:
                         | "16597827420404"
@@ -1928,7 +1922,7 @@ class PackerManagementController extends Controller
                     ->unique()
                     ->values()
                     ->toArray();
-    
+
                 /*
                 |--------------------------------------------------------------------------
                 | Find Order Items
@@ -1948,16 +1942,16 @@ class PackerManagementController extends Controller
                     'order_id',
                     $order->id
                 );
-    
+
                 /*
                 |--------------------------------------------------------------------------
                 | If Specific Items Were Supplied
                 |--------------------------------------------------------------------------
                 */
                 if (!empty($itemsInput)) {
-    
+
                     $itemsQuery->where(function ($q) use ($itemsInput) {
-    
+
                         /*
                         | Local OrderItem ID
                         */
@@ -1965,7 +1959,7 @@ class PackerManagementController extends Controller
                             'id',
                             $itemsInput
                         );
-    
+
                         /*
                         | Shopify Line Item ID
                         */
@@ -1975,16 +1969,16 @@ class PackerManagementController extends Controller
                         );
                     });
                 }
-    
+
                 $items = $itemsQuery->get();
-    
+
                 /*
                 |--------------------------------------------------------------------------
                 | No Items Found
                 |--------------------------------------------------------------------------
                 */
                 if ($items->isEmpty()) {
-    
+
                     return response()->json([
                         'success' => false,
                         'message' => 'No matching order items found for this order.',
@@ -1995,22 +1989,22 @@ class PackerManagementController extends Controller
                         ],
                     ], 404);
                 }
-    
+
                 /*
                 |--------------------------------------------------------------------------
                 | Assign Items To Packer
                 |--------------------------------------------------------------------------
                 */
                 $assignedItems = collect();
-    
+
                 $oldOrderStatus = $order->status;
-    
+
                 $nowTimestamp = now();
-    
+
                 foreach ($items as $item) {
-    
+
                     $oldItemStatus = $item->status;
-    
+
                     /*
                     |--------------------------------------------------------------------------
                     | Assign Packer To Order Item
@@ -2021,18 +2015,18 @@ class PackerManagementController extends Controller
                         'packed_user_name' => $entryUserName,
                         'packed_at' => $nowTimestamp,
                     ]);
-    
+
                     /*
                     |--------------------------------------------------------------------------
                     | Refresh Item
                     |--------------------------------------------------------------------------
                     */
                     $freshItem = $item->fresh();
-    
+
                     $assignedItems->push(
                         $freshItem
                     );
-    
+
                     /*
                     |--------------------------------------------------------------------------
                     | Item Assignment Log
@@ -2049,7 +2043,7 @@ class PackerManagementController extends Controller
                         'notes' => "Assigned item {$item->product_name} to packer {$entryUserName}",
                     ]);
                 }
-    
+
                 /*
                 |--------------------------------------------------------------------------
                 | Update Order Packer Details
@@ -2060,7 +2054,7 @@ class PackerManagementController extends Controller
                     'packed_user_name' => $entryUserName,
                     'packed_at' => $nowTimestamp,
                 ]);
-    
+
                 /*
                 |--------------------------------------------------------------------------
                 | Update OrderPackerAssigned
@@ -2076,27 +2070,29 @@ class PackerManagementController extends Controller
                         'assigned_at' => $nowTimestamp,
                     ]
                 );
-    
+
                 /*
                 |--------------------------------------------------------------------------
                 | Update Order Status
                 |--------------------------------------------------------------------------
                 */
-                if (in_array($order->status, [
-                    'picked',
-                    'picking'
-                ])) {
-    
+                if (
+                    in_array($order->status, [
+                        'picked',
+                        'picking'
+                    ])
+                ) {
+
                     $order->update([
                         'status' => 'packing',
                     ]);
-    
+
                     /*
                     | Refresh order so response contains new status
                     */
                     $order->refresh();
                 }
-    
+
                 /*
                 |--------------------------------------------------------------------------
                 | Order Assignment Log
@@ -2111,7 +2107,7 @@ class PackerManagementController extends Controller
                     'new_status' => $order->status,
                     'notes' => "Assigned order {$order->order_number} to packer {$entryUserName} with {$assignedItems->count()} item(s)",
                 ]);
-    
+
                 /*
                 |--------------------------------------------------------------------------
                 | Count Assigned Items
@@ -2119,7 +2115,7 @@ class PackerManagementController extends Controller
                 */
                 $totalAssignedItemsCount +=
                     $assignedItems->count();
-    
+
                 /*
                 |--------------------------------------------------------------------------
                 | Response Order
@@ -2127,29 +2123,29 @@ class PackerManagementController extends Controller
                 */
                 $processedOrders[] = [
                     'order_id' => $order->id,
-    
+
                     'order_number' => $order->order_number,
-    
+
                     'old_status' => $oldOrderStatus,
-    
+
                     'new_status' => $order->status,
-    
+
                     'packed_by' => $order->packed_by,
-    
+
                     'packed_user_name' => $order->packed_user_name,
-    
+
                     'packed_at' => $order->packed_at
                         ? $order->packed_at->toIso8601String()
                         : null,
-    
+
                     'assigned_items_count' =>
                         $assignedItems->count(),
-    
+
                     'assigned_items' =>
                         $assignedItems,
                 ];
             }
-    
+
             /*
             |--------------------------------------------------------------------------
             | Final Response
@@ -2157,23 +2153,23 @@ class PackerManagementController extends Controller
             */
             return response()->json([
                 'success' => true,
-    
+
                 'message' =>
                     'Order successfully assigned to packer with order items.',
-    
+
                 'data' => [
-    
+
                     'packer' => [
                         'id' => $globalUserId,
                         'name' => $globalUserName,
                     ],
-    
+
                     'assigned_orders_count' =>
                         count($processedOrders),
-    
+
                     'total_assigned_items_count' =>
                         $totalAssignedItemsCount,
-    
+
                     'orders' =>
                         $processedOrders,
                 ],
@@ -2249,9 +2245,9 @@ class PackerManagementController extends Controller
                 $order = Order::with('items')
                     ->where(function ($q) use ($orderIdRaw, $cleanOrderId) {
                         $q->where('id', $orderIdRaw)
-                          ->orWhere('order_number', $orderIdRaw)
-                          ->orWhere('order_number', $cleanOrderId)
-                          ->orWhere('order_number', '#' . $cleanOrderId);
+                            ->orWhere('order_number', $orderIdRaw)
+                            ->orWhere('order_number', $cleanOrderId)
+                            ->orWhere('order_number', '#' . $cleanOrderId);
                     })
                     ->first();
 
@@ -2261,9 +2257,9 @@ class PackerManagementController extends Controller
                         $order = Order::with('items')
                             ->where(function ($q) use ($orderIdRaw, $cleanOrderId) {
                                 $q->where('id', $orderIdRaw)
-                                  ->orWhere('order_number', $orderIdRaw)
-                                  ->orWhere('order_number', $cleanOrderId)
-                                  ->orWhere('order_number', '#' . $cleanOrderId);
+                                    ->orWhere('order_number', $orderIdRaw)
+                                    ->orWhere('order_number', $cleanOrderId)
+                                    ->orWhere('order_number', '#' . $cleanOrderId);
                             })
                             ->first();
                     } catch (\Exception $e) {

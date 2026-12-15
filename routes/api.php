@@ -287,6 +287,8 @@ Route::prefix('mobile')->group(function () {
 
     Route::match(['get', 'post'], 'driver/partially-cancelled', [DeliveryManagementController::class, 'PartiallyCancelledOrder']);
     Route::match(['get', 'post'], 'orders/driver/partially-cancelled', [DeliveryManagementController::class, 'PartiallyCancelledOrder']);
+
+    Route::match(['get', 'post'], 'driver/delivery-slip-upload', [DeliveryManagementController::class, 'deliverySlipUpload']);
 });
 
 
